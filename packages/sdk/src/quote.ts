@@ -1,0 +1,150 @@
+import {
+  type Address,
+  type Hex,
+  getAddress,
+  hashTypedData,
+  isAddress,
+  isHex,
+  zeroAddress,
+} from "viem";
+
+export const DAY = 86_400n;
+export const WAD = 10n ** 18n;
+export const CANCELLATION = (1n << 128n) - 1n;
+export const MAX_TICK = 6744;
+export const quoteTypes = {
+  Quote: [
+    { name: "maker", type: "address" },
+    { name: "buy", type: "bool" },
+    { name: "tenor", type: "uint32" },
+    { name: "start", type: "uint64" },
+    { name: "expiry", type: "uint64" },
+    { name: "tick", type: "uint16" },
+    { name: "maxAssets", type: "uint128" },
+    { name: "continuousFeeCap", type: "uint32" },
+    { name: "allowedTaker", type: "address" },
+    { name: "templateCommitment", type: "bytes32" },
+    { name: "salt", type: "bytes32" },
+    { name: "wethPerUnitWad", type: "uint128" },
+    { name: "maxWeth", type: "uint128" },
+  ],
+} as const;
+
+export type Quote = {
+  maker: Address;
+  buy: boolean;
+  tenor: number;
+  start: bigint;
+  expiry: bigint;
+  tick: number;
+  maxAssets: bigint;
+  continuousFeeCap: number;
+  allowedTaker: Address;
+  templateCommitment: Hex;
+  salt: Hex;
+  wethPerUnitWad: bigint;
+  maxWeth: bigint;
+};
+
+export type SignedQuote = { quote: Quote; signature: Hex };
+export type FillRequest = {
+  units: bigint;
+  assetLimit: bigint;
+  collateralIndex: number;
+  collateralAssets: bigint;
+};
+
+export function typedQuote(
+  chainId: number,
+  verifyingContract: Address,
+  quote: Quote,
+) {
+  return {
+    domain: {
+      name: "Morpho Midnight Term Product",
+      version: "1",
+      chainId,
+      verifyingContract,
+    },
+    types: quoteTypes,
+    primaryType: "Quote",
+    message: quote,
+  } as const;
+}
+
+export function digestQuote(
+  chainId: number,
+  verifyingContract: Address,
+  quote: Quote,
+) {
+  return hashTypedData(typedQuote(chainId, verifyingContract, quote));
+}
+
+export function address(value: unknown): Address {
+  if (typeof value !== "string" || !isAddress(value, { strict: false })) {
+    throw new Error("Expected an Ethereum address");
+  }
+  return getAddress(value);
+}
+
+export function fixedHex(value: unknown, bytes: number): Hex {
+  if (
+    typeof value !== "string" ||
+    !isHex(value, { strict: true }) ||
+    value.length !== 2 + bytes * 2
+  ) {
+    throw new Error(`Expected a ${bytes}-byte hexadecimal value`);
+  }
+  return value.toLowerCase() as Hex;
+}
+
+export function uint(value: unknown, bits: number): bigint {
+  const validNumber = typeof value === "number" && Number.isSafeInteger(value);
+  const validString =
+    typeof value === "string" && /^(0|[1-9][0-9]*)$/.test(value);
+  if (typeof value !== "bigint" && !validNumber && !validString)
+    throw new Error(`Expected a uint${bits}`);
+  const parsed = BigInt(value as string | number | bigint);
+  if (parsed < 0n || parsed >= 1n << BigInt(bits))
+    throw new Error(`Value exceeds uint${bits}`);
+  return parsed;
+}
+
+function record(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error("Expected an object");
+  return value as Record<string, unknown>;
+}
+
+export function parseSignedQuote(value: unknown): SignedQuote {
+  const input = record(value);
+  const q = record(input.quote);
+  if (typeof q.buy !== "boolean")
+    throw new Error("Expected buy to be a boolean");
+  return {
+    quote: {
+      maker: address(q.maker),
+      buy: q.buy,
+      tenor: Number(uint(q.tenor, 32)),
+      start: uint(q.start, 64),
+      expiry: uint(q.expiry, 64),
+      tick: Number(uint(q.tick, 16)),
+      maxAssets: uint(q.maxAssets, 128),
+      continuousFeeCap: Number(uint(q.continuousFeeCap, 32)),
+      allowedTaker: address(q.allowedTaker ?? zeroAddress),
+      templateCommitment: fixedHex(q.templateCommitment, 32),
+      salt: fixedHex(q.salt, 32),
+      wethPerUnitWad: uint(q.wethPerUnitWad, 128),
+      maxWeth: uint(q.maxWeth, 128),
+    },
+    signature: fixedHex(input.signature, 65),
+  };
+}
+
+export function json(value: unknown, spaces?: number) {
+  return JSON.stringify(
+    value,
+    (_key, field) => (typeof field === "bigint" ? String(field) : field),
+    spaces,
+  );
+}

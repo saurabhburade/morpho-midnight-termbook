@@ -1,0 +1,10 @@
+node_modules/
+dist/
+coverage/
+contracts/out/
+contracts/cache/
+contracts/broadcast/
+.env
+.data/
+artifacts/
+.DS_Store

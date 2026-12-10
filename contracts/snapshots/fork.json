@@ -1,0 +1,16 @@
+{
+  "ask-first-partial": "725422",
+  "ask-full-preinitialized": "528040",
+  "ask-later-partial-new-maturity": "593922",
+  "bid-first-partial": "638168",
+  "bid-full-preinitialized": "440786",
+  "bid-later-partial-new-maturity": "544268",
+  "cancel": "26264",
+  "collateral-withdraw": "14206",
+  "deployment": "3888732",
+  "health-liquidation": "67941",
+  "post-maturity-liquidation": "72727",
+  "redeem": "24075",
+  "repay": "44167",
+  "reverted-fill": "242902"
+}

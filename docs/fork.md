@@ -1,0 +1,40 @@
+# Fork runbook and fixture provenance
+
+The target is Ethereum chain ID 1, Midnight core `0x471686c42792F93528B000beF54bC10E3aa2045f`, block 26598293, hash `0x1c6d024f16dc4d2cdd5a5b70cc39fa5278424d225383435e201eab86019364e3`. The preflight checks the upstream chain ID, exact block hash and timestamp, core runtime code hash, template `toMarket` return value and its computed native ID, and ABI reads for authorization, tick spacing, and fees.
+
+The committed ABI and selected Solidity files come from Sourcify match **55977368**, which matched the deployed creation and runtime bytecode. The verified compiler was Solidity 0.8.34, via IR, Osaka, 466 optimizer runs. The upstream Git branch can change independently. [Morpho deployment registry](https://docs.morpho.org/developers/contracts/addresses/#morpho-midnight) · [Sourcify verification record](https://sourcify.dev/server/v2/contract/1/0x471686c42792F93528B000beF54bC10E3aa2045f?fields=all)
+
+`pnpm check:fixture` recomputes the native ID and checks the vendored source and ABI SHA-256 hashes. OpenZeppelin v5.6.1 source files are pinned at commit `5fd1781b1454fd1ef8e722282f86f9293cacf256`. `pnpm generate:abi` regenerates the SDK ABIs from the Foundry artifact and verified core fixture. `pnpm build` checks for drift. The reference template preserves USDC and WETH in that order, each oracle, LLTV and liquidation cursor, the recovery close factor threshold and both gates.
+
+## Local execution
+
+`pnpm test:fork` runs Foundry against pinned Ethereum state with runtime chain ID 1. `pnpm demo:fork` forks the same block with Anvil signing chain ID 31337. An existing development fork can be provided through `FORK_LOCAL_RPC_URL` if it is pristine and matches the pin and chain ID. Both commands require `ETHEREUM_ARCHIVE_RPC_URL` and fail if the preflight fails. The demo funds its local actors through impersonated USDC transfers and WETH deposits. All prices in the main replay come from the real forked oracles. Only isolated liquidation and fault-injection tests override oracle return values.
+
+The CLI requires loopback HTTP, an Anvil identity and a non-Ethereum signing chain ID before broadcasting. Use disposable local keys with it. The bundled demo keys and signatures are for chain ID 31337 and the local deployment. CI runs the secret-free checks automatically. The manually dispatched **Pinned Ethereum fork** workflow requires the archive RPC secret and publishes the full replay and gas outputs.
+
+## CLI and API
+
+Set `PRODUCT_ADDRESS` to the address on your local fork, `PRODUCT_FROM_BLOCK` to its deployment block, and `PRIVATE_KEY` to the local actor for write or sign commands. Start the book with `pnpm book`.
+
+```sh
+pnpm cli authorize
+pnpm cli approve --token usdc --spender core --amount 100000000000
+pnpm cli sign lend --tenor 90 --cap 100000 --expires-in 21600 --tick 4300 --publish
+pnpm cli sign borrow --tenor 90 --cap 7000 --expires-in 21600 --tick 4304 \
+  --weth-per-unit-wad 1000000000000000000000000000 --max-weth 10000000000000000000 --publish
+pnpm cli book --tenor 90
+pnpm --silent cli book --json
+pnpm cli quote --id "$QUOTE_ID"
+pnpm cli fill --id "$QUOTE_ID" --units "$UNITS" --limit "$RAW_BOUND" --collateral "$WETH_WEI"
+pnpm cli cancel --id "$QUOTE_ID"
+pnpm cli position --market "$MARKET_ID" --user "$USER_ADDRESS"
+pnpm cli repay --market "$MARKET_ID" --units "$UNITS"
+pnpm cli redeem --market "$MARKET_ID" --units "$UNITS"
+pnpm cli withdraw-collateral --market "$MARKET_ID" --index 1 --amount "$WETH_WEI"
+pnpm cli liquidate --market "$MARKET_ID" --user "$BORROWER" --units "$UNITS" --post
+pnpm cli liquidate --market "$MARKET_ID" --user "$BORROWER" --units "$UNITS" --post --submit
+```
+
+For borrow asks omit `--collateral` and use the lender’s maximum USDC spend as `--limit`. Enter `--cap` in display USDC. Transaction units, asset bounds, token approvals and collateral are raw integer values. Use `--out` on `sign` to save a quote and `publish --file` to submit it later. Cancel an old quote before replacing it if its budget should close.
+
+The HTTP API provides `POST /quotes`, `GET /quotes/:digest`, and `GET /book?tenor=<seconds>&template=<bytes32>`. Big integers use decimal strings. The filesystem store installs each digest atomically and survives restart. The service obtains current quote status and indexes the product’s fill events from the deployment block on read. Book snapshots include block number, timestamp and stale status. They are for discovery and may age before a submitted transaction is included.

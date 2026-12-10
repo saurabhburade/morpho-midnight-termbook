@@ -1,0 +1,5 @@
+{
+  "name": "@term/cli",
+  "private": true,
+  "type": "module"
+}

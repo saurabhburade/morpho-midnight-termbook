@@ -1,0 +1,26 @@
+{
+  "files": {
+    "includes": [
+      "**",
+      "!**/dist",
+      "!**/node_modules",
+      "!**/out",
+      "!**/cache",
+      "!**/lib",
+      "!**/artifacts",
+      "!**/.data",
+      "!**/contracts/snapshots",
+      "!**/fixtures/midnight.abi.json",
+      "!**/abi.generated.ts"
+    ]
+  },
+  "formatter": {
+    "indentStyle": "space"
+  },
+  "linter": {
+    "enabled": true
+  },
+  "assist": {
+    "enabled": false
+  }
+}

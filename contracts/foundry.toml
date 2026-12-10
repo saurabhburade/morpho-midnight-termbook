@@ -1,0 +1,21 @@
+[profile.default]
+src = "src"
+out = "out"
+test = "test"
+libs = ["lib"]
+remappings = ["@openzeppelin/contracts/=lib/openzeppelin-contracts/", "midnight/=lib/midnight/src/"]
+solc_version = "0.8.34"
+evm_version = "osaka"
+optimizer = true
+optimizer_runs = 466
+via_ir = true
+bytecode_hash = "none"
+fs_permissions = [{ access = "read", path = "../fixtures" }]
+
+[fuzz]
+runs = 256
+
+[invariant]
+runs = 64
+depth = 32
+fail_on_revert = true

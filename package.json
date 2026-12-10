@@ -1,0 +1,40 @@
+{
+  "name": "morpho-midnight-terms",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.18.0",
+  "engines": {
+    "node": "26.13.0"
+  },
+  "scripts": {
+    "build": "forge build --root contracts && node scripts/generate-abi.mjs --check && tsc -p tsconfig.build.json",
+    "generate:abi": "forge build --root contracts && node scripts/generate-abi.mjs",
+    "lint": "biome lint . && (cd contracts && FOUNDRY_CACHE_PATH=../.data/lint-cache forge lint --out ../.data/lint-out src test)",
+    "format": "biome format --write . && forge fmt --root contracts contracts/src contracts/test",
+    "format:check": "biome format . && forge fmt --root contracts --check contracts/src contracts/test",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run && forge test --root contracts --no-match-contract '.*Fork.*'",
+    "test:fork": "node --env-file-if-exists=.env scripts/run-fork.mjs test",
+    "coverage": "cd contracts && FOUNDRY_CACHE_PATH=../.data/coverage-cache forge coverage --out ../.data/coverage-out --ir-minimum --no-match-contract '.*Fork.*'",
+    "gas": "forge snapshot --root contracts --match-contract UnitGasTest --snap contracts/.gas-snapshot && forge test --root contracts --match-contract UnitGasTest --gas-report",
+    "gas:check": "forge snapshot --root contracts --match-contract UnitGasTest --check contracts/.gas-snapshot --tolerance 3",
+    "gas:fork": "node --env-file-if-exists=.env scripts/run-fork.mjs gas",
+    "demo:fork": "node --env-file-if-exists=.env scripts/run-fork.mjs demo",
+    "book": "node --env-file-if-exists=.env apps/orderbook/src/server.ts",
+    "cli": "node --env-file-if-exists=.env apps/cli/src/cli.ts",
+    "check:fixture": "node scripts/check-fixture.mjs",
+    "check": "pnpm build && pnpm format:check && pnpm lint && pnpm typecheck && pnpm check:fixture && pnpm test && pnpm gas:check",
+    "analyze": "cd contracts && FOUNDRY_CACHE_PATH=../.data/slither-cache FOUNDRY_OUT=../.data/slither-out slither . --filter-paths 'lib/|test/|node_modules/' --exclude-dependencies --fail-high",
+    "gas:fork:check": "node --env-file-if-exists=.env scripts/run-fork.mjs gas-check",
+    "gas:receipt:check": "node scripts/check-receipt-gas.mjs"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10",
+    "@types/node": "26.6.11",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  },
+  "dependencies": {
+    "viem": "2.58.10"
+  }
+}
