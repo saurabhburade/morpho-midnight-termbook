@@ -4,16 +4,22 @@ pragma solidity 0.8.34;
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {IERC20, SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
-import {IMidnight, Market, Offer, CollateralParams} from "midnight/interfaces/IMidnight.sol";
+import {IMidnight, Market, Offer} from "midnight/interfaces/IMidnight.sol";
 import {IRatifier} from "midnight/interfaces/IRatifier.sol";
 import {IdLib} from "midnight/libraries/IdLib.sol";
 import {TickLib, MAX_TICK} from "midnight/libraries/TickLib.sol";
-import {CALLBACK_SUCCESS, WAD, CBP, DEFAULT_TICK_SPACING} from "midnight/libraries/ConstantsLib.sol";
+import {CALLBACK_SUCCESS, WAD} from "midnight/libraries/ConstantsLib.sol";
 
-/// @notice Wallet-funded, rolling-tenor origination on the verified Midnight core.
+/// @notice Fills signed fixed-rate lend bids and borrow asks on Midnight.
+/// @dev Maturity is the fill timestamp plus the signed tenor.
 contract TermProduct is IRatifier, EIP712 {
     using SafeERC20 for IERC20;
 
+    /// @dev Times are in seconds. The inclusive window controls when a quote can fill.
+    /// maxAssets caps raw loan assets paid on bids or received on asks. continuousFeeCap is WAD per second.
+    /// A zero allowedTaker opens the quote to any eligible taker.
+    /// For asks, wethPerUnitWad is wei per raw debt unit scaled by 1e18 and rounded up when applied.
+    /// maxWeth caps cumulative collateral in wei. Both WETH fields are zero for bids.
     struct Quote {
         address maker;
         bool buy;
@@ -30,6 +36,8 @@ contract TermProduct is IRatifier, EIP712 {
         uint128 maxWeth;
     }
 
+    /// @dev assetLimit is the minimum bid proceeds or maximum ask payment, in raw loan-token units.
+    /// Bid collateral uses the template token index and raw token units. Both collateral fields are zero for asks.
     struct FillRequest {
         uint128 units;
         uint256 assetLimit;
@@ -37,6 +45,8 @@ contract TermProduct is IRatifier, EIP712 {
         uint128 collateralAssets;
     }
 
+    /// @dev Fees are WAD-scaled, with the continuous fee expressed per second.
+    /// initialized reflects market state before the preview.
     struct MarketTerms {
         bytes32 marketId;
         uint256 maturity;
@@ -74,6 +84,7 @@ contract TermProduct is IRatifier, EIP712 {
     error TokenDelta();
     error ReentrancyGuardReentrantCall();
 
+    /// @notice Records a fill against its shared quote budget. Asset amounts are in raw loan-token units.
     event Filled(
         bytes32 indexed digest,
         bytes32 indexed group,
@@ -98,19 +109,8 @@ contract TermProduct is IRatifier, EIP712 {
     bytes32 public immutable templateCommitment;
     address public immutable loanToken;
     address public immutable weth;
-    address private immutable collateralZeroToken;
-    address private immutable collateralZeroOracle;
-    uint256 private immutable collateralZeroLltv;
-    uint256 private immutable collateralZeroCursor;
-    address private immutable wethOracle;
-    uint256 private immutable wethLltv;
-    uint256 private immutable wethCursor;
-    uint256 private immutable templateMaturity;
-    uint256 private immutable rcfThreshold;
-    address private immutable enterGate;
-    address private immutable liquidatorGate;
+    uint256 private immutable wethIndex;
 
-    // Written only during construction. There is no policy setter.
     mapping(uint32 tenor => bool allowed) public isTenorAllowed;
     uint32[] private enabledTenors;
     mapping(bytes32 digest => uint128 posted) public wethPosted;
@@ -126,33 +126,34 @@ contract TermProduct is IRatifier, EIP712 {
         fillInProgress = false;
     }
 
-    constructor(IMidnight midnight, bytes32 templateId, address expectedWeth, uint32[] memory initialTenors)
-        EIP712("Morpho Midnight Term Product", "1")
-    {
+    /// @param expectedWeth Wrapped collateral for asks. It must appear in the template.
+    /// @param initialTenors A nonempty list of distinct, positive whole-day durations in seconds, up to 36,500 days.
+    constructor(
+        IMidnight midnight,
+        bytes32 templateId,
+        address expectedWeth,
+        uint32[] memory initialTenors
+    ) EIP712("Morpho Midnight Term Product", "1") {
         Market memory template = midnight.toMarket(templateId);
         require(
-            template.chainId == 1 && template.midnight == address(midnight) && IdLib.toId(template) == templateId
-                && template.collateralParams.length == 2 && template.collateralParams[0].token == template.loanToken
-                && template.collateralParams[1].token == expectedWeth && expectedWeth != template.loanToken,
+            template.chainId != 0 && template.midnight == address(midnight) && IdLib.toId(template) == templateId
+                && expectedWeth != address(0) && expectedWeth != template.loanToken,
             InvalidTemplate()
         );
+        uint256 index = template.collateralParams.length;
+        for (uint256 i; i < template.collateralParams.length; ++i) {
+            if (template.collateralParams[i].token == expectedWeth) {
+                index = i;
+                break;
+            }
+        }
+        require(index < template.collateralParams.length, InvalidTemplate());
+
         core = midnight;
         templateCommitment = templateId;
         loanToken = template.loanToken;
         weth = expectedWeth;
-        CollateralParams memory first = template.collateralParams[0];
-        CollateralParams memory second = template.collateralParams[1];
-        collateralZeroToken = first.token;
-        collateralZeroOracle = first.oracle;
-        collateralZeroLltv = first.lltv;
-        collateralZeroCursor = first.liquidationCursor;
-        wethOracle = second.oracle;
-        wethLltv = second.lltv;
-        wethCursor = second.liquidationCursor;
-        templateMaturity = template.maturity;
-        rcfThreshold = template.rcfThreshold;
-        enterGate = template.enterGate;
-        liquidatorGate = template.liquidatorGate;
+        wethIndex = index;
 
         require(initialTenors.length != 0, InvalidTenor());
         for (uint256 i; i < initialTenors.length; ++i) {
@@ -165,37 +166,35 @@ contract TermProduct is IRatifier, EIP712 {
         }
     }
 
+    /// @notice Lists configured tenors in seconds.
     function tenors() external view returns (uint32[] memory) {
         return enabledTenors;
     }
 
-    function canonicalMarket() external view returns (Market memory) {
-        return _market(1, templateMaturity);
+    function canonicalMarket() public view returns (Market memory) {
+        // Midnight stores the market under an ID that commits to all fields and the originating chain.
+        return core.toMarket(templateCommitment);
     }
 
-    function marketAt(uint32 tenor, uint256 executionTimestamp) public view returns (Market memory) {
+    /// @notice Derives a market with the current chain ID and the fill timestamp plus tenor as maturity.
+    function marketAt(uint32 tenor, uint256 executionTimestamp) public view returns (Market memory market) {
         require(isTenorAllowed[tenor], InvalidTenor());
-        return _market(block.chainid, executionTimestamp + tenor);
-    }
-
-    function _market(uint256 chainId, uint256 maturity) private view returns (Market memory) {
-        CollateralParams[] memory params = new CollateralParams[](2);
-        params[0] =
-            CollateralParams(collateralZeroToken, collateralZeroLltv, collateralZeroCursor, collateralZeroOracle);
-        params[1] = CollateralParams(weth, wethLltv, wethCursor, wethOracle);
-        return Market(chainId, address(core), loanToken, params, maturity, rcfThreshold, enterGate, liquidatorGate);
+        market = canonicalMarket();
+        // Local forks can use an isolated execution and signing domain.
+        market.chainId = block.chainid;
+        market.maturity = executionTimestamp + tenor;
     }
 
     function quoteDigest(Quote memory quote) public view returns (bytes32) {
         return _hashTypedDataV4(keccak256(abi.encode(QUOTE_TYPEHASH, quote)));
     }
 
+    /// @notice Derives the Midnight budget group shared by all fills of a quote.
     function quoteGroup(bytes32 digest) public pure returns (bytes32) {
         return keccak256(abi.encode(GROUP_NAMESPACE, digest));
     }
 
-    /// @notice Validates signed static terms, including those for a future or already expired quote.
-    /// @dev EOA signatures only. OpenZeppelin rejects high-s, bad v, and malformed signatures.
+    /// @notice Checks the static terms and EOA signature. Can be called outside the fill window.
     function validateQuote(Quote memory quote, bytes memory signature) public view returns (bytes32 digest) {
         require(quote.templateCommitment == templateCommitment, InvalidTemplate());
         require(isTenorAllowed[quote.tenor], InvalidTenor());
@@ -214,6 +213,7 @@ contract TermProduct is IRatifier, EIP712 {
         require(error == ECDSA.RecoverError.NoError && signer == quote.maker, InvalidSignature());
     }
 
+    /// @notice Reads the maker-side loan budget, cancellation status, and cumulative WETH posted in wei.
     function quoteStatus(Quote calldata quote)
         external
         view
@@ -227,37 +227,40 @@ contract TermProduct is IRatifier, EIP712 {
         posted = wethPosted[digest];
     }
 
-    /// @notice Returns the native pricing inputs at a hypothetical execution timestamp.
-    function marketTerms(uint32 tenor, uint256 executionTimestamp) external view returns (MarketTerms memory terms) {
+    /// @notice Previews Midnight pricing for a projected maturity.
+    /// @dev Use eth_call. A mined call can initialize the projected market on Midnight.
+    function marketTerms(uint32 tenor, uint256 executionTimestamp) external returns (MarketTerms memory) {
         Market memory market = marketAt(tenor, executionTimestamp);
         bytes32 id = IdLib.toId(market);
         uint8 spacing = core.tickSpacing(id);
-        if (spacing != 0) {
-            return
-                MarketTerms(id, market.maturity, core.settlementFee(id, tenor), core.continuousFee(id), spacing, true);
+        bool initialized = spacing != 0;
+        if (!initialized) {
+            core.touchMarket(market);
+            spacing = core.tickSpacing(id);
         }
-        uint256[7] memory breaks = [uint256(0), 1 days, 7 days, 30 days, 90 days, 180 days, 360 days];
-        uint256 fee;
-        if (tenor >= breaks[6]) {
-            fee = uint256(core.defaultSettlementFeeCbp(loanToken, 6)) * CBP;
-        } else {
-            uint256 upper = 1;
-            while (tenor >= breaks[upper]) ++upper;
-            uint256 lower = upper - 1;
-            uint256 weighted = uint256(core.defaultSettlementFeeCbp(loanToken, lower)) * (breaks[upper] - tenor)
-                + uint256(core.defaultSettlementFeeCbp(loanToken, upper)) * (tenor - breaks[lower]);
-            fee = weighted * CBP / (breaks[upper] - breaks[lower]);
-        }
-        return MarketTerms(id, market.maturity, fee, core.defaultContinuousFee(loanToken), DEFAULT_TICK_SPACING, false);
+        return
+            MarketTerms(
+                id, market.maturity, core.settlementFee(id, tenor), core.continuousFee(id), spacing, initialized
+            );
     }
 
+    /// @notice Fills a signed quote as the calling taker and opens credit and debt on Midnight.
     function fill(Quote calldata quote, bytes calldata signature, FillRequest calldata request)
         external
         nonReentrant
         returns (bytes32 id, uint256 buyerAssets, uint256 sellerAssets)
     {
-        bytes32 digest = validateQuote(quote, signature);
-        _checkExecution(quote, msg.sender);
+        return _fill(quote, signature, request, msg.sender, validateQuote(quote, signature));
+    }
+
+    function _fill(
+        Quote calldata quote,
+        bytes calldata signature,
+        FillRequest memory request,
+        address taker,
+        bytes32 digest
+    ) private returns (bytes32 id, uint256 buyerAssets, uint256 sellerAssets) {
+        _checkExecution(quote, taker);
         require(request.units != 0 && request.assetLimit != 0, InvalidFill());
         Offer memory offer = _offer(quote, digest);
         id = core.touchMarket(offer.market);
@@ -266,10 +269,9 @@ contract TermProduct is IRatifier, EIP712 {
         require(spacing != 0 && quote.tick % spacing == 0, InvalidTick());
         require(core.continuousFee(id) <= quote.continuousFeeCap, ContinuousFeeAboveCap());
         require(
-            core.isAuthorized(quote.maker, address(this)) && core.isAuthorized(msg.sender, address(this)),
-            UnauthorizedFill()
+            core.isAuthorized(quote.maker, address(this)) && core.isAuthorized(taker, address(this)), UnauthorizedFill()
         );
-        _checkPositions(offer, id, msg.sender);
+        _checkPositions(offer, id, taker);
 
         Settlement memory amounts = _settlement(quote, request.units, core.settlementFee(id, quote.tenor));
         require(
@@ -278,17 +280,17 @@ contract TermProduct is IRatifier, EIP712 {
         );
         uint256 used = core.consumed(quote.maker, offer.group);
         require(used != CANCELLATION, QuoteCancelled());
-        require(used + (quote.buy ? amounts.buyerAssets : amounts.sellerAssets) <= quote.maxAssets, BudgetExceeded());
+        require(used + (quote.buy ? amounts.buyerAssets : amounts.sellerAssets) <= offer.maxAssets, BudgetExceeded());
 
-        address seller = quote.buy ? msg.sender : quote.maker;
+        address seller = quote.buy ? taker : quote.maker;
         _prepareCollateral(offer.market, quote, digest, request, seller);
-        (buyerAssets, sellerAssets) = _take(offer, abi.encode(quote, signature), request.units, digest, amounts);
+        (buyerAssets, sellerAssets) = _take(offer, abi.encode(quote, signature), request.units, digest, amounts, taker);
         emit Filled(
             digest,
             offer.group,
             id,
             quote.maker,
-            msg.sender,
+            taker,
             quote.buy,
             quote.tenor,
             offer.market.maturity,
@@ -298,6 +300,8 @@ contract TermProduct is IRatifier, EIP712 {
         );
     }
 
+    /// @notice Checks the signed offer during the active Midnight fill.
+    /// @param ratifierData ABI-encoded maker quote and signature.
     function isRatified(Offer memory offer, bytes memory ratifierData, address taker) external view returns (bytes32) {
         require(
             msg.sender == address(core) && activeTaker != address(0) && activeTaker == taker, UnauthorizedRatification()
@@ -322,8 +326,8 @@ contract TermProduct is IRatifier, EIP712 {
         );
     }
 
-    function _offer(Quote memory quote, bytes32 digest) private view returns (Offer memory) {
-        return Offer({
+    function _offer(Quote memory quote, bytes32 digest) private view returns (Offer memory offer) {
+        offer = Offer({
             market: marketAt(quote.tenor, block.timestamp),
             buy: quote.buy,
             maker: quote.maker,
@@ -367,14 +371,14 @@ contract TermProduct is IRatifier, EIP712 {
         Market memory market,
         Quote calldata quote,
         bytes32 digest,
-        FillRequest calldata request,
+        FillRequest memory request,
         address seller
     ) private {
         uint256 index = request.collateralIndex;
         uint256 assets = request.collateralAssets;
         if (!quote.buy) {
             require(index == 0 && assets == 0, InvalidFill());
-            index = 1;
+            index = wethIndex;
             assets = _ceilWad(uint256(request.units) * quote.wethPerUnitWad);
             uint256 next = uint256(wethPosted[digest]) + assets;
             require(next <= quote.maxWeth, CollateralBudgetExceeded());
@@ -397,13 +401,17 @@ contract TermProduct is IRatifier, EIP712 {
         );
     }
 
-    function _take(Offer memory offer, bytes memory data, uint128 units, bytes32 digest, Settlement memory expected)
-        private
-        returns (uint256 buyerAssets, uint256 sellerAssets)
-    {
+    function _take(
+        Offer memory offer,
+        bytes memory data,
+        uint128 units,
+        bytes32 digest,
+        Settlement memory expected,
+        address taker
+    ) private returns (uint256 buyerAssets, uint256 sellerAssets) {
         IERC20 token = IERC20(loanToken);
-        address buyer = offer.buy ? offer.maker : msg.sender;
-        address seller = offer.buy ? msg.sender : offer.maker;
+        address buyer = offer.buy ? offer.maker : taker;
+        address seller = offer.buy ? taker : offer.maker;
         uint256 buyerBefore = token.balanceOf(buyer);
         uint256 sellerBefore = token.balanceOf(seller);
         uint256 coreBefore = token.balanceOf(address(core));
@@ -414,11 +422,11 @@ contract TermProduct is IRatifier, EIP712 {
             token.forceApprove(address(core), expected.buyerAssets);
         }
         activeDigest = digest;
-        activeTaker = msg.sender;
+        activeTaker = taker;
         // The only callback ratifies through a view function. The fill lock protects all balance snapshots.
         // slither-disable-next-line reentrancy-balance
         (buyerAssets, sellerAssets) =
-            core.take(offer, data, units, msg.sender, offer.buy ? seller : address(0), address(0), "");
+            core.take(offer, data, units, taker, offer.buy ? seller : address(0), address(0), "");
         delete activeTaker;
         delete activeDigest;
         if (!offer.buy) token.forceApprove(address(core), 0);
