@@ -1,0 +1,20 @@
+[
+  {
+    "id": "ethereum-fork",
+    "network": "ethereum",
+    "chainId": 31337,
+    "product": "0x0000000000000000000000000000000000000000",
+    "readRpcEnv": "ETH_FORK_READ_RPC_URL",
+    "writeRpcEnv": "ETH_FORK_WRITE_RPC_URL",
+    "fromBlock": "26598294"
+  },
+  {
+    "id": "base-fork",
+    "network": "base",
+    "chainId": 31338,
+    "product": "0x0000000000000000000000000000000000000000",
+    "readRpcEnv": "BASE_FORK_READ_RPC_URL",
+    "writeRpcEnv": "BASE_FORK_WRITE_RPC_URL",
+    "fromBlock": "68500601"
+  }
+]

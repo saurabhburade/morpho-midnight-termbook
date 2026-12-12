@@ -5,6 +5,10 @@
   "blockTimestamp": "1796887607",
   "core": "0x471686c42792F93528B000beF54bC10E3aa2045f",
   "coreCodeHash": "0x94dfc372cddf727c3cb9649ffab79f400260e1f50c380324e4ad0cf5ab29d9a7",
+  "blueFactory": "0x172d1FdC5f79bFe1ED46448f18541E591E5c93a7",
+  "blueFactoryCodeHash": "0xa474edaddc16365029982ca8c60bea642aa8f497e1a02ee0059e591bb83de75e",
+  "blue": "0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb",
+  "demoBlueMarket": "0x94b823e6bd8ea533b4e33fbc307faea0b307301bc48763acc4d4aa4def7636cd",
   "templateId": "0x7697dbcf69e272e6ee7a2f5d9d6e3984b3c6ad13c71a3bed9ac51dfd06bb20ba",
   "market": {
     "chainId": "1",

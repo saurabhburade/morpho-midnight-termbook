@@ -1,0 +1,41 @@
+{
+  "chainId": 8453,
+  "blockNumber": 68500600,
+  "blockHash": "0xa000593eaaf4fc069060aadfa0162a28c8cd2c9fd8be232ea41bb41a2716b604",
+  "blockTimestamp": "1796890495",
+  "core": "0xAdedD8ab6dE832766Fedf0FaC4992E5C4D3EA18A",
+  "coreCodeHash": "0x94dfc372cddf727c3cb9649ffab79f400260e1f50c380324e4ad0cf5ab29d9a7",
+  "blueFactory": "0x7337f119Eca028bD39E0e543cEf71631D2333425",
+  "blueFactoryCodeHash": "0xde7e185f99410f3c7aa3170b368d97bbf751ffb8af1e97230c79052adb4a7d47",
+  "blue": "0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb",
+  "templateId": "0x9489f29b589b92d28733ab15135ce6d9c4b5e64413db4326956447a3de1fc098",
+  "market": {
+    "chainId": "8453",
+    "midnight": "0xAdedD8ab6dE832766Fedf0FaC4992E5C4D3EA18A",
+    "loanToken": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    "collateralParams": [
+      {
+        "token": "0x4200000000000000000000000000000000000006",
+        "lltv": "860000000000000000",
+        "liquidationCursor": "300000000000000000",
+        "oracle": "0xFEa2D58cEfCb9fcb597723c6bAE66fFE4193aFE4"
+      },
+      {
+        "token": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "lltv": "980000000000000000",
+        "liquidationCursor": "300000000000000000",
+        "oracle": "0x4429112b3C00b40Cf295db81cfcdE39d7d5ADC1d"
+      }
+    ],
+    "maturity": "1798210800",
+    "rcfThreshold": "3000000000",
+    "enterGate": "0x0000000000000000000000000000000000000000",
+    "liquidatorGate": "0x0000000000000000000000000000000000000000"
+  },
+  "wrappedCollateral": "0x4200000000000000000000000000000000000006",
+  "tenors": [2592000, 7776000, 15552000],
+  "provenance": {
+    "sourcifyMatchId": "39714547",
+    "compiler": "0.8.34+commit.80d5c536"
+  }
+}

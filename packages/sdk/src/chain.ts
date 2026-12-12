@@ -12,6 +12,7 @@ import {
   erc20Abi,
   zeroHash,
 } from "viem";
+import base from "../../../fixtures/base.json" with { type: "json" };
 import pinned from "../../../fixtures/ethereum.json" with { type: "json" };
 import { midnightAbi, productAbi } from "./abi.generated.ts";
 import { address, fixedHex, json } from "./quote.ts";
@@ -21,6 +22,13 @@ export const CORE = address(pinned.core);
 export const TEMPLATE = fixedHex(pinned.templateId, 32);
 export const USDC = address(pinned.market.loanToken);
 export const WETH = address(pinned.market.collateralParams[1].token);
+export const networks = {
+  ethereum: { ...pinned, wrappedCollateral: WETH },
+  base,
+} as const;
+export type Network = keyof typeof networks;
+
+export const ORACLE_PRICE_SCALE = 10n ** 36n;
 export const oracleAbi = [
   {
     type: "function",
@@ -74,57 +82,74 @@ export function clientFor(url: string): PublicClient {
   });
 }
 
-export async function verifyUpstream(url: string) {
+export async function verifyUpstream(
+  url: string,
+  network: Network = "ethereum",
+) {
   const upstream = clientFor(url);
-  const blockNumber = BigInt(fixture.blockNumber);
-  const [chainId, block, code, market, spacing, fee, authorization] =
-    await Promise.all([
-      upstream.getChainId(),
-      upstream.getBlock({ blockNumber }),
-      upstream.getCode({ address: CORE, blockNumber }),
-      upstream.readContract({
-        address: CORE,
-        abi: midnightAbi,
-        functionName: "toMarket",
-        args: [TEMPLATE],
-        blockNumber,
-      }),
-      upstream.readContract({
-        address: CORE,
-        abi: midnightAbi,
-        functionName: "tickSpacing",
-        args: [TEMPLATE],
-        blockNumber,
-      }),
-      upstream.readContract({
-        address: CORE,
-        abi: midnightAbi,
-        functionName: "settlementFee",
-        args: [TEMPLATE, 90n * 86400n],
-        blockNumber,
-      }),
-      upstream.readContract({
-        address: CORE,
-        abi: midnightAbi,
-        functionName: "isAuthorized",
-        args: [CORE, CORE],
-        blockNumber,
-      }),
-    ]);
+  const pin = networks[network];
+  const core = address(pin.core);
+  const template = fixedHex(pin.templateId, 32);
+  const blockNumber = BigInt(pin.blockNumber);
+  const [
+    chainId,
+    block,
+    code,
+    factoryCode,
+    market,
+    spacing,
+    fee,
+    authorization,
+  ] = await Promise.all([
+    upstream.getChainId(),
+    upstream.getBlock({ blockNumber }),
+    upstream.getCode({ address: core, blockNumber }),
+    upstream.getCode({ address: address(pin.blueFactory), blockNumber }),
+    upstream.readContract({
+      address: core,
+      abi: midnightAbi,
+      functionName: "toMarket",
+      args: [template],
+      blockNumber,
+    }),
+    upstream.readContract({
+      address: core,
+      abi: midnightAbi,
+      functionName: "tickSpacing",
+      args: [template],
+      blockNumber,
+    }),
+    upstream.readContract({
+      address: core,
+      abi: midnightAbi,
+      functionName: "settlementFee",
+      args: [template, 90n * 86400n],
+      blockNumber,
+    }),
+    upstream.readContract({
+      address: core,
+      abi: midnightAbi,
+      functionName: "isAuthorized",
+      args: [core, core],
+      blockNumber,
+    }),
+  ]);
   if (
-    chainId !== fixture.chainId ||
-    block.hash !== fixture.blockHash ||
-    block.timestamp !== BigInt(fixture.blockTimestamp)
+    chainId !== pin.chainId ||
+    block.hash !== pin.blockHash ||
+    block.timestamp !== BigInt(pin.blockTimestamp)
   ) {
     throw new Error(
-      "Upstream chain ID, block hash or timestamp differs from the pinned Ethereum fixture",
+      "Upstream chain ID, block hash or timestamp differs from the pinned network fixture",
     );
   }
-  if (!code || keccak256(code) !== fixture.coreCodeHash)
+  if (!code || keccak256(code) !== pin.coreCodeHash)
     throw new Error("Pinned Midnight runtime code hash mismatch");
+  if (!factoryCode || keccak256(factoryCode) !== pin.blueFactoryCodeHash)
+    throw new Error("Pinned Midnight Blue callback factory code hash mismatch");
   if (
-    marketId(market) !== TEMPLATE ||
-    json(market) !== json(canonical) ||
+    marketId(market) !== template ||
+    json(market) !== json(parseMarket(pin.market)) ||
     spacing === 0 ||
     fee < 0n ||
     typeof authorization !== "boolean"
@@ -137,7 +162,7 @@ export async function verifyUpstream(url: string) {
     blockHash: block.hash,
     timestamp: block.timestamp,
     codeHash: keccak256(code),
-    templateId: TEMPLATE,
+    templateId: template,
     spacing,
   };
 }
@@ -178,8 +203,9 @@ export async function position(
   id: Hex,
   user: Address,
   blockNumber?: bigint,
+  core = CORE,
 ) {
-  const common = { address: CORE, abi: midnightAbi, blockNumber } as const;
+  const common = { address: core, abi: midnightAbi, blockNumber } as const;
   const market = await client.readContract({
     ...common,
     functionName: "toMarket",
@@ -249,6 +275,22 @@ export function loopbackUrl(input: string) {
 
 export function productConfig(product: Address) {
   return { address: product, abi: productAbi } as const;
+}
+
+export async function previewMarketTerms(
+  client: PublicClient,
+  product: Address,
+  tenor: number,
+  executionTimestamp: bigint,
+  blockNumber?: bigint,
+) {
+  const { result } = await client.simulateContract({
+    ...productConfig(product),
+    functionName: "marketTerms",
+    args: [tenor, executionTimestamp],
+    blockNumber,
+  });
+  return result;
 }
 
 export function encodeMarketRead() {
