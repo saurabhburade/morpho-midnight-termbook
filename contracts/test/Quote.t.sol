@@ -13,7 +13,7 @@ abstract contract QuoteSetup is TestBase {
         vm.warp(TIME);
         _actors();
         vm.mockCall(address(MIDNIGHT), abi.encodeCall(IMidnight.toMarket, (TEMPLATE)), abi.encode(_canonical()));
-        product = new TermProduct(MIDNIGHT, TEMPLATE, WETH, _tenors());
+        product = new TermProduct(MIDNIGHT, TEMPLATE, WETH, _tenors(), NO_BLUE_FACTORY);
     }
 }
 
@@ -68,7 +68,7 @@ contract QuoteTest is QuoteSetup {
     function testSignatureCannotReplayAcrossProductsOrChainIds() public {
         TermProduct.Quote memory q = _quote(true);
         bytes memory sig = _signature(q);
-        TermProduct other = new TermProduct(MIDNIGHT, TEMPLATE, WETH, _tenors());
+        TermProduct other = new TermProduct(MIDNIGHT, TEMPLATE, WETH, _tenors(), NO_BLUE_FACTORY);
         vm.expectRevert(TermProduct.InvalidSignature.selector);
         other.validateQuote(q, sig);
         vm.chainId(31337);

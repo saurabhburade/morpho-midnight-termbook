@@ -17,6 +17,7 @@ abstract contract ForkBase is TestBase {
     uint64 internal constant START = TIME + 60;
     uint128 internal constant UNITS = 40_000e6;
     uint128 internal constant COLLATERAL = 65 ether;
+    bytes32 internal constant BLUE_MARKET = 0x94b823e6bd8ea533b4e33fbc307faea0b307301bc48763acc4d4aa4def7636cd;
     IERC20 internal constant USD = IERC20(USDC);
     IERC20 internal constant WRAPPED = IERC20(WETH);
 
@@ -27,7 +28,7 @@ abstract contract ForkBase is TestBase {
         _eq(address(MIDNIGHT).codehash, 0x94dfc372cddf727c3cb9649ffab79f400260e1f50c380324e4ad0cf5ab29d9a7);
         _eq(keccak256(abi.encode(MIDNIGHT.toMarket(TEMPLATE))), keccak256(abi.encode(_canonical())));
         _actors();
-        product = new TermProduct(MIDNIGHT, TEMPLATE, WETH, _tenors());
+        product = new TermProduct(MIDNIGHT, TEMPLATE, WETH, _tenors(), ETH_BLUE_FACTORY);
         _fund(lender);
         _fund(borrower);
         _fund(third);

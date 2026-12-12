@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 pragma solidity 0.8.34;
 
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {TermProduct} from "../src/TermProduct.sol";
+import {IBlueBuyCallbackFactory, BlueMarketParams} from "../src/interfaces/IBlueFunding.sol";
 import {CollateralParams, IMidnight, Market} from "midnight/interfaces/IMidnight.sol";
 
 interface Vm {
@@ -16,6 +18,7 @@ interface Vm {
     function expectRevert(bytes4) external;
     function expectPartialRevert(bytes4) external;
     function expectRevert() external;
+    function expectEmit(bool, bool, bool, bool, address) external;
     function envString(string memory) external returns (string memory);
     function createSelectFork(string memory, uint256) external returns (uint256);
     function mockCall(address, bytes calldata, bytes calldata) external;
@@ -30,6 +33,9 @@ interface Vm {
 abstract contract TestBase {
     Vm internal constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
     IMidnight internal constant MIDNIGHT = IMidnight(0x471686c42792F93528B000beF54bC10E3aa2045f);
+    IBlueBuyCallbackFactory internal constant NO_BLUE_FACTORY = IBlueBuyCallbackFactory(address(0));
+    IBlueBuyCallbackFactory internal constant ETH_BLUE_FACTORY =
+        IBlueBuyCallbackFactory(0x172d1FdC5f79bFe1ED46448f18541E591E5c93a7);
     bytes32 internal constant TEMPLATE = 0x7697dbcf69e272e6ee7a2f5d9d6e3984b3c6ad13c71a3bed9ac51dfd06bb20ba;
     address internal constant USDC = 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48;
     address internal constant WETH = 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2;
@@ -81,7 +87,9 @@ abstract contract TestBase {
             templateCommitment: TEMPLATE,
             salt: bytes32(uint256(1)),
             wethPerUnitWad: buy ? 0 : 1e27,
-            maxWeth: buy ? 0 : 100 ether
+            maxWeth: buy ? 0 : 100 ether,
+            blueMarketId: bytes32(0),
+            revolving: false
         });
     }
 
@@ -113,6 +121,15 @@ abstract contract TestBase {
         bytes memory signature = _signature(q);
         vm.prank(taker);
         return product.fill(q, signature, _req(q.buy, units, collateralAssets));
+    }
+
+    function _supplyBlue(TermProduct.Quote memory q, uint256 amount) internal returns (address callback) {
+        callback = product.blueFactory().createBlueBuyCallback(q.maker, q.salt);
+        BlueMarketParams memory params = product.blue().idToMarketParams(q.blueMarketId);
+        vm.startPrank(q.maker);
+        require(IERC20(params.loanToken).approve(address(product.blue()), amount));
+        product.blue().supply(params, amount, 0, callback, "");
+        vm.stopPrank();
     }
 
     function _eq(uint256 x, uint256 y) internal pure {

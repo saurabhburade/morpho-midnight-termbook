@@ -131,7 +131,7 @@ contract RatificationTest is TestBase {
         _actors();
         core = new RatificationFaultCore(_canonical());
         template = IdLib.toId(core.toMarket(bytes32(0)));
-        product = new TermProduct(IMidnight(address(core)), template, WETH, _tenors());
+        product = new TermProduct(IMidnight(address(core)), template, WETH, _tenors(), NO_BLUE_FACTORY);
         vm.mockCall(USDC, abi.encodeWithSignature("balanceOf(address)"), abi.encode(uint256(0)));
     }
 

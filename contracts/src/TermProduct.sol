@@ -9,6 +9,7 @@ import {IRatifier} from "midnight/interfaces/IRatifier.sol";
 import {IdLib} from "midnight/libraries/IdLib.sol";
 import {TickLib, MAX_TICK} from "midnight/libraries/TickLib.sol";
 import {CALLBACK_SUCCESS, WAD} from "midnight/libraries/ConstantsLib.sol";
+import {BlueMarketParams, IBlue, IBlueBuyCallback, IBlueBuyCallbackFactory} from "./interfaces/IBlueFunding.sol";
 
 /// @notice Fills signed fixed-rate lend bids and borrow asks on Midnight.
 /// @dev Maturity is the fill timestamp plus the signed tenor.
@@ -20,6 +21,7 @@ contract TermProduct is IRatifier, EIP712 {
     /// A zero allowedTaker opens the quote to any eligible taker.
     /// For asks, wethPerUnitWad is wei per raw debt unit scaled by 1e18 and rounded up when applied.
     /// maxWeth caps cumulative collateral in wei. Both WETH fields are zero for bids.
+    /// A nonzero blueMarketId funds a bid via the maker's official Blue callback registered under salt.
     struct Quote {
         address maker;
         bool buy;
@@ -34,6 +36,8 @@ contract TermProduct is IRatifier, EIP712 {
         bytes32 salt;
         uint128 wethPerUnitWad;
         uint128 maxWeth;
+        bytes32 blueMarketId;
+        bool revolving;
     }
 
     /// @dev assetLimit is the minimum bid proceeds or maximum ask payment, in raw loan-token units.
@@ -64,6 +68,7 @@ contract TermProduct is IRatifier, EIP712 {
     error InvalidTemplate();
     error InvalidTenor();
     error InvalidQuote();
+    error InvalidBlueFunding();
     error InvalidWindow();
     error OutsideWindow();
     error InvalidSignature();
@@ -100,7 +105,7 @@ contract TermProduct is IRatifier, EIP712 {
     );
 
     bytes32 public constant QUOTE_TYPEHASH = keccak256(
-        "Quote(address maker,bool buy,uint32 tenor,uint64 start,uint64 expiry,uint16 tick,uint128 maxAssets,uint32 continuousFeeCap,address allowedTaker,bytes32 templateCommitment,bytes32 salt,uint128 wethPerUnitWad,uint128 maxWeth)"
+        "Quote(address maker,bool buy,uint32 tenor,uint64 start,uint64 expiry,uint16 tick,uint128 maxAssets,uint32 continuousFeeCap,address allowedTaker,bytes32 templateCommitment,bytes32 salt,uint128 wethPerUnitWad,uint128 maxWeth,bytes32 blueMarketId,bool revolving)"
     );
     bytes32 public constant GROUP_NAMESPACE = keccak256("TermProduct.MidnightGroup.v1");
     uint128 public constant CANCELLATION = type(uint128).max;
@@ -109,6 +114,8 @@ contract TermProduct is IRatifier, EIP712 {
     bytes32 public immutable templateCommitment;
     address public immutable loanToken;
     address public immutable weth;
+    IBlueBuyCallbackFactory public immutable blueFactory;
+    IBlue public immutable blue;
     uint256 private immutable wethIndex;
 
     mapping(uint32 tenor => bool allowed) public isTenorAllowed;
@@ -132,8 +139,9 @@ contract TermProduct is IRatifier, EIP712 {
         IMidnight midnight,
         bytes32 templateId,
         address expectedWeth,
-        uint32[] memory initialTenors
-    ) EIP712("Morpho Midnight Term Product", "1") {
+        uint32[] memory initialTenors,
+        IBlueBuyCallbackFactory factory
+    ) EIP712("Morpho Midnight Term Product", "2") {
         Market memory template = midnight.toMarket(templateId);
         require(
             template.chainId != 0 && template.midnight == address(midnight) && IdLib.toId(template) == templateId
@@ -154,6 +162,13 @@ contract TermProduct is IRatifier, EIP712 {
         loanToken = template.loanToken;
         weth = expectedWeth;
         wethIndex = index;
+        blueFactory = factory;
+        if (address(factory) != address(0)) {
+            require(factory.MIDNIGHT() == address(midnight), InvalidBlueFunding());
+            address blueAddress = factory.BLUE();
+            require(blueAddress.code.length != 0, InvalidBlueFunding());
+            blue = IBlue(blueAddress);
+        }
 
         require(initialTenors.length != 0, InvalidTenor());
         for (uint256 i; i < initialTenors.length; ++i) {
@@ -201,6 +216,9 @@ contract TermProduct is IRatifier, EIP712 {
         require(quote.start <= quote.expiry && quote.expiry != 0, InvalidWindow());
         require(quote.tick <= MAX_TICK && TickLib.tickToPrice(quote.tick) != 0, InvalidTick());
         require(
+            quote.blueMarketId == bytes32(0) || (quote.buy && address(blueFactory) != address(0)), InvalidBlueFunding()
+        );
+        require(
             quote.maker != address(0) && quote.allowedTaker != quote.maker && quote.maxAssets != 0
                 && quote.maxAssets < CANCELLATION
                 && (quote.buy
@@ -208,9 +226,22 @@ contract TermProduct is IRatifier, EIP712 {
                         : quote.wethPerUnitWad != 0 && quote.maxWeth != 0),
             InvalidQuote()
         );
+        require(!quote.revolving, InvalidQuote());
         digest = quoteDigest(quote);
         (address signer, ECDSA.RecoverError error,) = ECDSA.tryRecover(digest, signature);
         require(error == ECDSA.RecoverError.NoError && signer == quote.maker, InvalidSignature());
+    }
+
+    /// @notice Returns the registered Blue callback and its currently withdrawable loan assets.
+    function blueBidCapacity(Quote calldata quote, uint256 executionTimestamp)
+        external
+        view
+        returns (address callback, uint256 assets)
+    {
+        bytes memory data;
+        (callback, data) = _blueFunding(quote);
+        Market memory market = marketAt(quote.tenor, executionTimestamp);
+        assets = IBlueBuyCallback(callback).buyerAssetsBound(IdLib.toId(market), market, quote.maker, data);
     }
 
     /// @notice Reads the maker-side loan budget, cancellation status, and cumulative WETH posted in wei.
@@ -245,6 +276,7 @@ contract TermProduct is IRatifier, EIP712 {
     }
 
     /// @notice Fills a signed quote as the calling taker and opens credit and debt on Midnight.
+    /// @dev Both parties authorize this product on Midnight. A bid draws from the maker's wallet or signed Blue position.
     function fill(Quote calldata quote, bytes calldata signature, FillRequest calldata request)
         external
         nonReentrant
@@ -344,6 +376,20 @@ contract TermProduct is IRatifier, EIP712 {
             maxAssets: quote.maxAssets,
             continuousFeeCap: quote.continuousFeeCap
         });
+        if (quote.blueMarketId != bytes32(0)) (offer.callback, offer.callbackData) = _blueFunding(quote);
+    }
+
+    function _blueFunding(Quote memory quote) private view returns (address callback, bytes memory data) {
+        require(
+            quote.buy && quote.blueMarketId != bytes32(0) && address(blueFactory) != address(0), InvalidBlueFunding()
+        );
+        callback = blueFactory.callbackOf(quote.maker, quote.salt);
+        require(callback != address(0), InvalidBlueFunding());
+        BlueMarketParams memory params = blue.idToMarketParams(quote.blueMarketId);
+        require(
+            params.loanToken == loanToken && keccak256(abi.encode(params)) == quote.blueMarketId, InvalidBlueFunding()
+        );
+        data = abi.encode(params);
     }
 
     function _checkPositions(Offer memory offer, bytes32 id, address taker) private view {
@@ -432,8 +478,9 @@ contract TermProduct is IRatifier, EIP712 {
         if (!offer.buy) token.forceApprove(address(core), 0);
 
         require(buyerAssets == expected.buyerAssets && sellerAssets == expected.sellerAssets, UnexpectedSettlement());
+        uint256 walletDebit = offer.callback == address(0) ? buyerAssets : 0;
         require(
-            token.balanceOf(address(this)) == productBefore && token.balanceOf(buyer) + buyerAssets == buyerBefore
+            token.balanceOf(address(this)) == productBefore && token.balanceOf(buyer) + walletDebit == buyerBefore
                 && token.balanceOf(seller) == sellerBefore + sellerAssets
                 && token.balanceOf(address(core)) == coreBefore + (buyerAssets - sellerAssets),
             TokenDelta()

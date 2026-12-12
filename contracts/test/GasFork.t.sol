@@ -9,7 +9,7 @@ contract ForkGasTest is ForkBase {
     function testGas_Deployment() public {
         uint32[] memory tenors = _tenors();
         uint256 beforeCreation = gasleft();
-        new TermProduct(MIDNIGHT, TEMPLATE, WETH, tenors);
+        new TermProduct(MIDNIGHT, TEMPLATE, WETH, tenors, ETH_BLUE_FACTORY);
         uint256 used = beforeCreation - gasleft();
         vm.snapshotValue("fork", "deployment", used);
     }
