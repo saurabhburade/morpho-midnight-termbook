@@ -12,6 +12,7 @@ export const DAY = 86_400n;
 export const WAD = 10n ** 18n;
 export const CANCELLATION = (1n << 128n) - 1n;
 export const MAX_TICK = 6744;
+export const NO_BLUE_MARKET = `0x${"00".repeat(32)}` as Hex;
 export const quoteTypes = {
   Quote: [
     { name: "maker", type: "address" },
@@ -27,6 +28,8 @@ export const quoteTypes = {
     { name: "salt", type: "bytes32" },
     { name: "wethPerUnitWad", type: "uint128" },
     { name: "maxWeth", type: "uint128" },
+    { name: "blueMarketId", type: "bytes32" },
+    { name: "revolving", type: "bool" },
   ],
 } as const;
 
@@ -44,6 +47,8 @@ export type Quote = {
   salt: Hex;
   wethPerUnitWad: bigint;
   maxWeth: bigint;
+  blueMarketId: Hex;
+  revolving: boolean;
 };
 
 export type SignedQuote = { quote: Quote; signature: Hex };
@@ -62,7 +67,7 @@ export function typedQuote(
   return {
     domain: {
       name: "Morpho Midnight Term Product",
-      version: "1",
+      version: "2",
       chainId,
       verifyingContract,
     },
@@ -121,6 +126,8 @@ export function parseSignedQuote(value: unknown): SignedQuote {
   const q = record(input.quote);
   if (typeof q.buy !== "boolean")
     throw new Error("Expected buy to be a boolean");
+  if (typeof q.revolving !== "boolean")
+    throw new Error("Expected revolving to be a boolean");
   return {
     quote: {
       maker: address(q.maker),
@@ -136,6 +143,8 @@ export function parseSignedQuote(value: unknown): SignedQuote {
       salt: fixedHex(q.salt, 32),
       wethPerUnitWad: uint(q.wethPerUnitWad, 128),
       maxWeth: uint(q.maxWeth, 128),
+      blueMarketId: fixedHex(q.blueMarketId, 32),
+      revolving: q.revolving,
     },
     signature: fixedHex(input.signature, 65),
   };

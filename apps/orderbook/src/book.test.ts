@@ -6,6 +6,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { zeroAddress } from "viem";
 import {
   type Quote,
+  NO_BLUE_MARKET,
   TEMPLATE,
   digestQuote,
   fixedHex,
@@ -34,6 +35,8 @@ test("idempotent concurrent publication survives a store restart", async () => {
       salt: id(1),
       wethPerUnitWad: 0n,
       maxWeth: 0n,
+      revolving: false,
+      blueMarketId: NO_BLUE_MARKET,
     };
     const signature = await wallet.signTypedData(
       typedQuote(31337, wallet.address, quote),
