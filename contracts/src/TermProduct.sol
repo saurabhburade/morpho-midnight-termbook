@@ -22,6 +22,7 @@ contract TermProduct is IRatifier, EIP712 {
     /// For asks, wethPerUnitWad is wei per raw debt unit scaled by 1e18 and rounded up when applied.
     /// maxWeth caps cumulative collateral in wei. Both WETH fields are zero for bids.
     /// A nonzero blueMarketId funds a bid via the maker's official Blue callback registered under salt.
+    /// Revolving wallet bids can reuse redeemed principal during the signed window.
     struct Quote {
         address maker;
         bool buy;
@@ -121,6 +122,16 @@ contract TermProduct is IRatifier, EIP712 {
     mapping(uint32 tenor => bool allowed) public isTenorAllowed;
     uint32[] private enabledTenors;
     mapping(bytes32 digest => uint128 posted) public wethPosted;
+
+    struct RevolvingPosition {
+        uint128 principal;
+        uint128 units;
+    }
+
+    mapping(bytes32 digest => mapping(bytes32 marketId => RevolvingPosition)) public revolvingPositions;
+    mapping(bytes32 digest => uint128 assets) public restoredPrincipal;
+
+    event PrincipalRestored(bytes32 indexed digest, bytes32 indexed marketId, uint128 units, uint128 principal);
 
     bytes32 private transient activeDigest;
     address private transient activeTaker;
@@ -226,7 +237,7 @@ contract TermProduct is IRatifier, EIP712 {
                         : quote.wethPerUnitWad != 0 && quote.maxWeth != 0),
             InvalidQuote()
         );
-        require(!quote.revolving, InvalidQuote());
+        require(!quote.revolving || (quote.buy && quote.blueMarketId == bytes32(0)), InvalidQuote());
         digest = quoteDigest(quote);
         (address signer, ECDSA.RecoverError error,) = ECDSA.tryRecover(digest, signature);
         require(error == ECDSA.RecoverError.NoError && signer == quote.maker, InvalidSignature());
@@ -254,8 +265,47 @@ contract TermProduct is IRatifier, EIP712 {
         group = quoteGroup(digest);
         consumed = core.consumed(quote.maker, group);
         cancelled = consumed == CANCELLATION;
-        remaining = consumed >= quote.maxAssets ? 0 : quote.maxAssets - consumed;
+        uint128 limit = _limit(quote, digest);
+        remaining = consumed >= limit ? 0 : limit - consumed;
+        // Match Midnight's inclusive execution window.
+        // forge-lint: disable-next-line(block-timestamp)
+        if (quote.revolving && block.timestamp > quote.expiry) remaining = 0;
         posted = wethPosted[digest];
+    }
+
+    // Midnight consumption is monotonic. Raise the lifetime limit only by principal actually redeemed.
+    function _limit(Quote memory quote, bytes32 digest) private view returns (uint128) {
+        if (!quote.revolving) return quote.maxAssets;
+        uint128 restored = restoredPrincipal[digest];
+        if (restored >= CANCELLATION - quote.maxAssets) return CANCELLATION - 1;
+        return quote.maxAssets + restored;
+    }
+
+    /// @notice Redeem pooled Midnight credit to the maker's wallet and reopen its proportional principal.
+    /// @dev Only the maker can allocate a withdrawal to a quote. Direct core withdrawals never reopen capacity.
+    function redeemAndReplenish(Quote calldata quote, bytes32 marketId, uint128 units)
+        external
+        nonReentrant
+        returns (uint128 principal)
+    {
+        require(quote.revolving && msg.sender == quote.maker, InvalidQuote());
+        // Match Midnight's inclusive execution window.
+        // forge-lint: disable-next-line(block-timestamp)
+        require(block.timestamp <= quote.expiry, OutsideWindow());
+        bytes32 digest = quoteDigest(quote);
+        require(core.consumed(msg.sender, quoteGroup(digest)) != CANCELLATION, QuoteCancelled());
+        RevolvingPosition storage position = revolvingPositions[digest][marketId];
+        require(units != 0 && units <= position.units, InvalidFill());
+        principal = uint128(uint256(position.principal) * units / position.units);
+        position.units -= units;
+        position.principal -= principal;
+        restoredPrincipal[digest] += principal;
+
+        IERC20 token = IERC20(loanToken);
+        uint256 beforeBalance = token.balanceOf(msg.sender);
+        core.withdraw(core.toMarket(marketId), units, msg.sender, msg.sender);
+        require(token.balanceOf(msg.sender) == beforeBalance + units, TokenDelta());
+        emit PrincipalRestored(digest, marketId, units, principal);
     }
 
     /// @notice Previews Midnight pricing for a projected maturity.
@@ -317,6 +367,13 @@ contract TermProduct is IRatifier, EIP712 {
         address seller = quote.buy ? taker : quote.maker;
         _prepareCollateral(offer.market, quote, digest, request, seller);
         (buyerAssets, sellerAssets) = _take(offer, abi.encode(quote, signature), request.units, digest, amounts, taker);
+        if (quote.revolving) {
+            RevolvingPosition storage position = revolvingPositions[digest][id];
+            // _take matched the settlement bounded by the uint128 offer limit.
+            // forge-lint: disable-next-line(unsafe-typecast)
+            position.principal += uint128(buyerAssets);
+            position.units += request.units;
+        }
         emit Filled(
             digest,
             offer.group,
@@ -373,7 +430,7 @@ contract TermProduct is IRatifier, EIP712 {
             ratifier: address(this),
             reduceOnly: false,
             maxUnits: 0,
-            maxAssets: quote.maxAssets,
+            maxAssets: _limit(quote, digest),
             continuousFeeCap: quote.continuousFeeCap
         });
         if (quote.blueMarketId != bytes32(0)) (offer.callback, offer.callbackData) = _blueFunding(quote);
