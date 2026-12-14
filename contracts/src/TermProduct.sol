@@ -335,6 +335,55 @@ contract TermProduct is IRatifier, EIP712 {
         return _fill(quote, signature, request, msg.sender, validateQuote(quote, signature));
     }
 
+    /// One Filled log represents the trade. Link the second budget without doubling volume.
+    event AskMatched(
+        bytes32 indexed askDigest,
+        bytes32 indexed bidDigest,
+        bytes32 indexed marketId,
+        uint128 units,
+        uint256 buyerAssets,
+        uint256 sellerAssets
+    );
+
+    /// @notice Anyone may relay two compatible signed quotes. The bid sets the price.
+    /// The borrower receives at least the ask tick net of fees, using Midnight's bid rounding.
+    function matchQuotes(
+        Quote calldata bid,
+        bytes calldata bidSignature,
+        Quote calldata ask,
+        bytes calldata askSignature,
+        uint128 units
+    ) external nonReentrant returns (bytes32 id, uint256 buyerAssets, uint256 sellerAssets) {
+        require(bid.buy && !ask.buy && bid.tenor == ask.tenor && units != 0, InvalidFill());
+        bytes32 bidDigest = validateQuote(bid, bidSignature);
+        bytes32 askDigest = validateQuote(ask, askSignature);
+        _checkExecution(ask, bid.maker);
+        _checkExecution(bid, ask.maker);
+        Market memory market = marketAt(bid.tenor, block.timestamp);
+        id = core.touchMarket(market);
+        uint256 fee = core.settlementFee(id, bid.tenor);
+        require(TickLib.tickToPrice(bid.tick) >= TickLib.tickToPrice(ask.tick) + fee, PriceBound());
+        require(ask.tick % core.tickSpacing(id) == 0, InvalidTick());
+        require(core.continuousFee(id) <= ask.continuousFeeCap, ContinuousFeeAboveCap());
+        Settlement memory amounts = _settlement(bid, units, fee);
+        // Do not allow a relayer to add debt units that buy no extra proceeds.
+        require(uint256(units - 1) * (TickLib.tickToPrice(bid.tick) - fee) / WAD < amounts.sellerAssets, PriceBound());
+        // Use the same group as manual fills and cancellations. Midnight consumes
+        // the lender's group in take(), and the borrower authorizes this product.
+        bytes32 group = quoteGroup(askDigest);
+        uint256 used = core.consumed(ask.maker, group);
+        require(used != CANCELLATION, QuoteCancelled());
+        uint256 next = used + amounts.sellerAssets;
+        require(next <= ask.maxAssets, BudgetExceeded());
+        // forge-lint: disable-next-line(unsafe-typecast)
+        core.setConsumed(group, uint128(next), ask.maker);
+        FillRequest memory request = FillRequest(units, amounts.sellerAssets, 0, 0);
+        _prepareCollateral(market, ask, askDigest, request, ask.maker);
+        (id, buyerAssets, sellerAssets) = _fill(bid, bidSignature, request, ask.maker, bidDigest);
+        require(sellerAssets == amounts.sellerAssets, UnexpectedSettlement());
+        emit AskMatched(askDigest, bidDigest, id, units, buyerAssets, sellerAssets);
+    }
+
     function _fill(
         Quote calldata quote,
         bytes calldata signature,
