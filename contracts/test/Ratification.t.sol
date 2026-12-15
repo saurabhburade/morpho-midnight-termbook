@@ -28,7 +28,10 @@ contract RatificationFaultCore {
         FeeCap,
         ReduceOnly,
         Start,
-        Expiry
+        Expiry,
+        Reentry,
+        DifferentSignedQuote,
+        FeeAfterPrecheck
     }
 
     error CorrectOfferRatified();
@@ -37,6 +40,8 @@ contract RatificationFaultCore {
 
     Market private template;
     Fault public fault;
+    bytes private replacementData;
+    bool private inTake;
 
     constructor(Market memory market) {
         market.midnight = address(this);
@@ -45,6 +50,11 @@ contract RatificationFaultCore {
 
     function setFault(Fault selected) external {
         fault = selected;
+    }
+
+    function replaceRatifierData(bytes memory data) external {
+        replacementData = data;
+        fault = Fault.DifferentSignedQuote;
     }
 
     function toMarket(bytes32) external view returns (Market memory) {
@@ -63,8 +73,8 @@ contract RatificationFaultCore {
         return 4;
     }
 
-    function continuousFee(bytes32) external pure returns (uint32) {
-        return 0;
+    function continuousFee(bytes32) external view returns (uint32) {
+        return inTake && fault == Fault.FeeAfterPrecheck ? 1 : 0;
     }
 
     function settlementFee(bytes32, uint256) external pure returns (uint256) {
@@ -91,7 +101,7 @@ contract RatificationFaultCore {
         address receiverIfTakerIsSeller,
         address takerCallback,
         bytes memory takerCallbackData
-    ) external view returns (uint256, uint256) {
+    ) external returns (uint256, uint256) {
         require(
             units == 40_000e6 && receiverIfTakerIsSeller == taker && takerCallback == address(0)
                 && takerCallbackData.length == 0,
@@ -116,6 +126,13 @@ contract RatificationFaultCore {
         if (selected == Fault.ReduceOnly) offer.reduceOnly = true;
         if (selected == Fault.Start) --offer.start;
         if (selected == Fault.Expiry) ++offer.expiry;
+        if (selected == Fault.Reentry) {
+            (TermProduct.Quote memory quote, bytes memory signature) =
+                abi.decode(ratifierData, (TermProduct.Quote, bytes));
+            TermProduct(offer.ratifier).fill(quote, signature, TermProduct.FillRequest(40_000e6, 1, 1, 0));
+        }
+        if (selected == Fault.DifferentSignedQuote) ratifierData = replacementData;
+        inTake = true;
         require(ratifier.isRatified(offer, ratifierData, taker) == CALLBACK_SUCCESS, WrongRatifierReturn());
         revert CorrectOfferRatified();
     }
@@ -141,7 +158,7 @@ contract RatificationTest is TestBase {
         bytes memory signature = _signature(q);
         TermProduct.FillRequest memory request = _req(true, 40_000e6, 0);
 
-        for (uint256 i; i <= uint256(type(RatificationFaultCore.Fault).max); ++i) {
+        for (uint256 i; i <= uint256(RatificationFaultCore.Fault.Expiry); ++i) {
             RatificationFaultCore.Fault selected = RatificationFaultCore.Fault(i);
             bytes4 reason = TermProduct.OfferMismatch.selector;
             if (selected == RatificationFaultCore.Fault.None) {
@@ -153,5 +170,36 @@ contract RatificationTest is TestBase {
             vm.prank(borrower);
             product.fill(q, signature, request);
         }
+    }
+
+    function testNestedFillRevertsAtTheLockAndCanRetry() public {
+        core.setFault(RatificationFaultCore.Fault.Reentry);
+        _expectFault(TermProduct.ReentrancyGuardReentrantCall.selector);
+        core.setFault(RatificationFaultCore.Fault.None);
+        _expectFault(RatificationFaultCore.CorrectOfferRatified.selector);
+    }
+
+    function testActiveRatifierRejectsAnotherValidSignatureFromTheSameMaker() public {
+        TermProduct.Quote memory replacement = _quote(true);
+        replacement.templateCommitment = template;
+        replacement.salt = bytes32(uint256(2));
+        bytes memory signature = _signature(replacement);
+        _eq(product.validateQuote(replacement, signature), product.quoteDigest(replacement));
+        core.replaceRatifierData(abi.encode(replacement, signature));
+        _expectFault(TermProduct.UnauthorizedRatification.selector);
+    }
+
+    function testActiveRatifierRechecksFeeCap() public {
+        core.setFault(RatificationFaultCore.Fault.FeeAfterPrecheck);
+        _expectFault(TermProduct.ContinuousFeeAboveCap.selector);
+    }
+
+    function _expectFault(bytes4 reason) private {
+        TermProduct.Quote memory q = _quote(true);
+        q.templateCommitment = template;
+        bytes memory signature = _signature(q);
+        vm.expectRevert(reason);
+        vm.prank(borrower);
+        product.fill(q, signature, _req(true, 40_000e6, 0));
     }
 }
