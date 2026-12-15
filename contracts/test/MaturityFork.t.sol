@@ -129,7 +129,9 @@ contract MaturityForkTest is ForkBase {
         require(seized > 0 && paid == 10_000e6);
         vm.warp(market.maturity + 1);
         _liquidationMustFail(market, 200_000e6, false, IMidnight.RecoveryCloseFactorConditionsViolated.selector);
-        _payOrSeize(market, 200_000e6, true);
+        (seized, paid) = _payOrSeize(market, 10_000e6, false);
+        require(seized > 0 && paid == 10_000e6);
+        _payOrSeize(market, 190_000e6, true);
         _eq(MIDNIGHT.debt(id, borrower), 390_000e6);
     }
 
@@ -142,21 +144,36 @@ contract MaturityForkTest is ForkBase {
         _eq(MIDNIGHT.debt(id, borrower), 0);
         require(vm.revertToStateAndDelete(checkpoint));
         vm.warp(market.maturity);
+
         vm.prank(third);
         require(USD.approve(address(MIDNIGHT), 0));
+        _assertLiquidationFundingRollback(market, id);
+        vm.prank(third);
+        require(USD.approve(address(MIDNIGHT), UNITS));
+
+        uint256 funds = USD.balanceOf(third);
+        vm.prank(third);
+        require(USD.transfer(address(this), funds));
+        _assertLiquidationFundingRollback(market, id);
+        require(USD.transfer(third, funds));
+
+        _payOrSeize(market, UNITS, false);
+        _eq(MIDNIGHT.debt(id, borrower), 0);
+    }
+
+    function _assertLiquidationFundingRollback(Market memory market, bytes32 id) private {
         uint256 collateralBefore = MIDNIGHT.collateral(id, borrower, 1);
-        uint256 liquidatorBefore = WRAPPED.balanceOf(third);
+        uint256 liquidatorWeth = WRAPPED.balanceOf(third);
+        uint256 liquidatorUsd = USD.balanceOf(third);
         vm.expectRevert();
         vm.prank(third);
         MIDNIGHT.liquidate(market, 1, 0, UNITS, borrower, false, third, address(0), "");
         _eq(MIDNIGHT.debt(id, borrower), UNITS);
         _eq(MIDNIGHT.collateral(id, borrower, 1), collateralBefore);
-        _eq(WRAPPED.balanceOf(third), liquidatorBefore);
+        _eq(WRAPPED.balanceOf(third), liquidatorWeth);
+        _eq(USD.balanceOf(third), liquidatorUsd);
+        _eq(MIDNIGHT.credit(id, lender), UNITS);
         _eq(MIDNIGHT.withdrawable(id), 0);
-        vm.prank(third);
-        require(USD.approve(address(MIDNIGHT), UNITS));
-        _payOrSeize(market, UNITS, false);
-        _eq(MIDNIGHT.debt(id, borrower), 0);
     }
 
     function testInsolvencySocializesOnlyAffectedMaturityAndAdjustsRedeemableCredit() public {
