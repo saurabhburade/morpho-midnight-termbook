@@ -7,14 +7,25 @@ import {
   fixture,
   json,
   loopbackUrl,
+  networks,
   verifyUpstream,
 } from "../packages/sdk/src/index.ts";
 
-const [mode] = process.argv.slice(2);
-const upstream = process.env.ETHEREUM_ARCHIVE_RPC_URL;
+const [mode, network = "ethereum"] = process.argv.slice(2);
+if (
+  !Object.hasOwn(networks, network) ||
+  (network !== "ethereum" && mode !== "test")
+) {
+  console.error(
+    "Choose Ethereum for demo and gas commands or Ethereum or Base for fork tests.",
+  );
+  process.exit(1);
+}
+const rpcVar = `${network.toUpperCase()}_ARCHIVE_RPC_URL`;
+const upstream = process.env[rpcVar];
 if (!upstream) {
   console.error(
-    "ETHEREUM_ARCHIVE_RPC_URL is required. Provide an Ethereum archive RPC serving pinned block 26598293.",
+    `${rpcVar} is required. Provide an archive RPC serving pinned block ${networks[network].blockNumber}.`,
   );
   process.exit(1);
 }
@@ -60,7 +71,10 @@ async function freePort() {
 
 let anvil;
 try {
-  console.log("Upstream preflight", json(await verifyUpstream(upstream)));
+  console.log(
+    "Upstream preflight",
+    json(await verifyUpstream(upstream, network)),
+  );
   if (["test", "gas", "gas-check"].includes(mode)) {
     const env = {
       FORK_RPC_URL: upstream,
@@ -71,7 +85,14 @@ try {
     if (mode === "test") {
       await run(
         "forge",
-        ["test", ...base, "--match-contract", ".*Fork.*"],
+        [
+          "test",
+          ...base,
+          "--match-contract",
+          network === "base"
+            ? "^BaseForkTest$"
+            : "^(ForkGasTest|MatchingForkTest|LifecycleForkInvariantTest|MaturityForkTest|SequenceForkInvariantTest|SettlementForkTest|RevolvingForkTest)$",
+        ],
         env,
       );
     } else if (mode === "gas-check") {

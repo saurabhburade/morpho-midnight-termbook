@@ -26,7 +26,8 @@
     "check": "pnpm build && pnpm format:check && pnpm lint && pnpm typecheck && pnpm check:fixture && pnpm test && pnpm gas:check",
     "analyze": "cd contracts && FOUNDRY_CACHE_PATH=../.data/slither-cache FOUNDRY_OUT=../.data/slither-out slither . --filter-paths 'lib/|test/|node_modules/' --exclude-dependencies --fail-high",
     "gas:fork:check": "node --env-file-if-exists=.env scripts/run-fork.mjs gas-check",
-    "gas:receipt:check": "node scripts/check-receipt-gas.mjs"
+    "gas:receipt:check": "node scripts/check-receipt-gas.mjs",
+    "test:fork:base": "node --env-file-if-exists=.env scripts/run-fork.mjs test base"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",

@@ -1,6 +1,11 @@
 name: Pinned Ethereum fork
 on:
   workflow_dispatch:
+    inputs:
+      run_base:
+        description: Also test the pinned Base fork
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -37,3 +42,22 @@ jobs:
             artifacts-fork-gas.txt
             artifacts-fork-demo.txt
             contracts/snapshots
+
+  base-fork:
+    if: inputs.run_base
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      BASE_ARCHIVE_RPC_URL: ${{ secrets.BASE_ARCHIVE_RPC_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.7.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:fork:base
