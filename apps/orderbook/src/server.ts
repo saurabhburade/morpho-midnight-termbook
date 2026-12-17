@@ -20,6 +20,7 @@ import { configuredProfiles } from "../../deployment-config.ts";
 import { createMatcher, type Relay } from "./matching.ts";
 import { Book } from "./book.ts";
 import { QuoteStore } from "./store.ts";
+import { productHistory } from "./history.ts";
 
 async function body(request: IncomingMessage) {
   const chunks: Buffer[] = [];
@@ -140,6 +141,16 @@ export function createBookServer(
         const result = await book.get(id);
         if (result) send(response, 200, result);
         else send(response, 404, { error: "Unknown quote" });
+      } else if (request.method === "GET" && url.pathname === "/history") {
+        const tenor = Number(uint(url.searchParams.get("tenor"), 32));
+        const window = Number(
+          uint(url.searchParams.get("window") ?? "14400", 32),
+        );
+        send(
+          response,
+          200,
+          await productHistory(book, tenor, window, process.env.INDEXER_URL),
+        );
       } else if (request.method === "GET" && url.pathname === "/positions") {
         const wallet = address(url.searchParams.get("wallet"));
         send(response, 200, await book.positions(wallet));

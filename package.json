@@ -21,6 +21,7 @@
     "gas:fork": "node --env-file-if-exists=.env scripts/run-fork.mjs gas",
     "demo:fork": "node --env-file-if-exists=.env scripts/run-fork.mjs demo",
     "book": "node --env-file-if-exists=.env apps/orderbook/src/server.ts",
+    "history:check": "node scripts/check-fork-history.mjs",
     "cli": "node --env-file-if-exists=.env apps/cli/src/cli.ts",
     "check:fixture": "node scripts/check-fixture.mjs",
     "check": "pnpm build && pnpm format:check && pnpm lint && pnpm typecheck && pnpm check:fixture && pnpm test && pnpm gas:check",
