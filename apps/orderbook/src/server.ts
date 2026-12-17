@@ -140,6 +140,9 @@ export function createBookServer(
         const result = await book.get(id);
         if (result) send(response, 200, result);
         else send(response, 404, { error: "Unknown quote" });
+      } else if (request.method === "GET" && url.pathname === "/positions") {
+        const wallet = address(url.searchParams.get("wallet"));
+        send(response, 200, await book.positions(wallet));
       } else if (request.method === "GET" && url.pathname === "/book") {
         const tenor = Number(uint(url.searchParams.get("tenor"), 32));
         const template = fixedHex(

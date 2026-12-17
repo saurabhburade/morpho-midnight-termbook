@@ -12,6 +12,7 @@ import {
   indicatedApr,
   midnightAbi,
   oracleAbi,
+  position,
   prices,
   previewMarketTerms,
   productConfig,
@@ -411,6 +412,41 @@ export class Book {
             ? sideAmounts.buyerAssets
             : sideAmounts.sellerAssets,
     };
+  }
+
+  async positions(wallet: Address) {
+    const { blockNumber } = await this.snapshot();
+    const markets = new Map<Hex, "lend" | "borrow">();
+    for (const { marketId, maker, taker, buy } of await this.fills(
+      undefined,
+      blockNumber,
+    )) {
+      if (maker === wallet || taker === wallet)
+        markets.set(marketId, (maker === wallet) === buy ? "lend" : "borrow");
+    }
+    return Promise.all(
+      [...markets].reverse().map(async ([id, side]) => {
+        const current = await position(
+          this.client,
+          id,
+          wallet,
+          blockNumber,
+          this.deployment.core,
+        );
+        return {
+          id,
+          side: current.debt ? "borrow" : current.credit ? "lend" : side,
+          maturity: Number(current.market.maturity),
+          debt: current.debt,
+          credit: current.credit,
+          collateral:
+            current.collateral.find(
+              ({ token }) => token === this.deployment.wrapped,
+            )?.assets ?? 0n,
+          redeemable: current.redeemable,
+        };
+      }),
+    );
   }
 
   async fills(id: Hex | undefined, toBlock: bigint, includeMatches = false) {

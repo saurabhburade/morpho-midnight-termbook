@@ -51,6 +51,26 @@ test("idempotent concurrent publication survives a store restart", async () => {
     expect(await new QuoteStore(directory).all()).toEqual([
       { id: digest, signed: { quote, signature } },
     ]);
+    const next = { ...quote, salt: id(2) };
+    const signed = {
+      quote: next,
+      signature: await wallet.signTypedData(
+        typedQuote(31337, wallet.address, next),
+      ),
+    };
+    const nextDigest = digestQuote(31337, wallet.address, next);
+    const publication = {
+      receivedAt: 1000n,
+      blockNumber: 10n,
+      timestamp: 500n,
+    };
+    await store.put(nextDigest, signed, publication);
+    await store.put(nextDigest, signed, { ...publication, timestamp: 900n });
+    expect(
+      (await new QuoteStore(directory).all()).find(
+        (row) => row.id === nextDigest,
+      ),
+    ).toEqual({ id: nextDigest, signed, publication });
     expect(digestQuote(1, wallet.address, quote)).not.toBe(digest);
   } finally {
     await rm(directory, { recursive: true, force: true });
