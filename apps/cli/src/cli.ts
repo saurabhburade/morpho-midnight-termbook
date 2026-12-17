@@ -3,6 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import {
   type Hex,
+  isAddress,
   createWalletClient,
   erc20Abi,
   formatUnits,
@@ -16,12 +17,12 @@ import {
   CANCELLATION,
   CORE,
   DAY,
-  TEMPLATE,
-  USDC,
-  WETH,
+  NO_BLUE_MARKET,
   type Quote,
   type SignedQuote,
   address,
+  blueAbi,
+  blueFactoryAbi,
   clientFor,
   digestQuote,
   fixedHex,
@@ -29,14 +30,19 @@ import {
   json,
   loopbackUrl,
   midnightAbi,
+  networks,
   parseSignedQuote,
   position,
   productConfig,
+  previewMarketTerms,
   proposedTick,
+  readDeployment,
+  readBlueMarket,
   tickPrice,
   typedQuote,
   uint,
 } from "../../../packages/sdk/src/index.ts";
+import { configuredProfiles, selectProfile } from "../../deployment-config.ts";
 import {
   balances,
   deltas,
@@ -46,18 +52,24 @@ import {
 } from "./commands.ts";
 
 const usage = `pnpm cli <command> [options]
-  sign lend|borrow --tenor 90 --cap USDC --expires-in SECONDS --tick TICK [--start UNIX] [--allowed-taker ADDRESS]
+  Use --deployment ID with TERM_DEPLOYMENTS_FILE.
+  deployments
+  sign lend|borrow --tenor 90 --cap LOAN_TOKENS --expires-in SECONDS --tick TICK [--start UNIX] [--allowed-taker ADDRESS]
       Use --apr PERCENT instead of --tick for a proposed grid price.
+      Lend uses wallet funding by default. Add --revolving for reusable wallet bids. Use --blue-market ID --salt SALT for a funded Blue callback.
       Borrow requires --weth-per-unit-wad INTEGER and --max-weth WEI. Use --publish to post the signature.
+  blue-supply --blue-market ID --amount RAW_ASSETS [--salt SALT]
+  blue-withdraw --blue-market ID --salt SALT --amount RAW_ASSETS|all
   publish --file PATH
   book [--tenor DAYS] [--json]
   quote --id DIGEST [--json]
   authorize [--revoke]
-  approve --token usdc|weth --spender core|product --amount RAW_UNITS
+  approve --token loan|weth|ADDRESS --spender core|product --amount RAW_UNITS
   fill --id DIGEST --units RAW_UNITS --limit RAW_ASSETS [--collateral WEI] [--index 1]
   cancel --id DIGEST
   position --market ID --user ADDRESS
   repay|redeem --market ID --units RAW_UNITS
+  replenish --id DIGEST --market ID --units RAW_UNITS
   withdraw-collateral --market ID --index N --amount RAW_UNITS
   liquidate --market ID --user ADDRESS --index N [--units RAW_UNITS | --amount RAW_UNITS] [--post] [--submit]
 `;
@@ -73,11 +85,15 @@ type WireRow = {
   expiry: string;
   status: string;
   fundingStatus: string | null;
+  fundingSource: "wallet" | "blue" | "collateral";
   allowedTaker: string;
 };
 type WireBook = {
   snapshot: { blockNumber: string; timestamp: string; stale: boolean };
   tenor: number;
+  chainId: number;
+  loanSymbol: string;
+  loanDecimals: number;
   bids: WireRow[];
   asks: WireRow[];
 };
@@ -92,7 +108,7 @@ function date(seconds: string | bigint) {
 export function printBook(book: WireBook) {
   const { blockNumber, timestamp, stale } = book.snapshot;
   console.log(
-    `\n${book.tenor / 86400} days  |  block ${blockNumber}  |  ${date(timestamp)}${stale ? " (stale)" : ""}  |  maturity = execution time + tenor`,
+    `\nChain ${book.chainId}  |  ${book.tenor / 86400} days  |  block ${blockNumber}  |  ${date(timestamp)}${stale ? " (stale)" : ""}  |  maturity = execution time + tenor`,
   );
   for (const [title, rows] of [
     ["BIDS — lenders offering funds", book.bids],
@@ -109,8 +125,12 @@ export function printBook(book: WireBook) {
             q.indicatedAprWad === null
               ? "—"
               : `${formatUnits(BigInt(q.indicatedAprWad) / 10n ** 12n, 4)}%`,
-          "Remaining USDC": formatUnits(BigInt(q.remaining), 6),
+          [`Remaining ${book.loanSymbol}`]: formatUnits(
+            BigInt(q.remaining),
+            book.loanDecimals,
+          ),
           "Est. units": q.estimatedUnits,
+          Funding: q.fundingSource,
           Start: date(q.start),
           Expiry: date(q.expiry),
           Status:
@@ -123,16 +143,19 @@ export function printBook(book: WireBook) {
       );
   }
   console.log(
-    "APR uses the quoted unit price and simple 365-day annualization, before settlement fees, continuous fees and per-fill rounding. Sizes are indicative and shared wallet balances are uncommitted.",
+    "APR uses the quoted unit price and simple 365-day annualization, before fees and per-fill rounding. Fill estimates use the funding available at the snapshot.",
   );
 }
 
 export function bookApi(
   base = process.env.BOOK_URL ?? "http://127.0.0.1:8080",
+  deployment?: string,
 ) {
   return async (path: string, payload?: unknown): Promise<unknown> => {
+    const url = new URL(path, base);
+    if (deployment) url.searchParams.set("deployment", deployment);
     const result = await fetch(
-      new URL(path, base),
+      url,
       payload === undefined
         ? {}
         : {
@@ -177,6 +200,7 @@ export async function main(argv: string[]) {
       submit: { type: "boolean" },
       help: { type: "boolean" },
       tenor: { type: "string" },
+      deployment: { type: "string" },
       cap: { type: "string" },
       "expires-in": { type: "string" },
       start: { type: "string" },
@@ -187,6 +211,8 @@ export async function main(argv: string[]) {
       "max-weth": { type: "string" },
       "allowed-taker": { type: "string" },
       salt: { type: "string" },
+      "blue-market": { type: "string" },
+      revolving: { type: "boolean" },
       out: { type: "string" },
       file: { type: "string" },
       id: { type: "string" },
@@ -209,7 +235,12 @@ export async function main(argv: string[]) {
     return;
   }
 
-  const api = bookApi();
+  if (command === "deployments") {
+    output(await bookApi()("/deployments"));
+    return;
+  }
+  const profile = selectProfile(await configuredProfiles(), values.deployment);
+  const api = bookApi(undefined, profile?.id);
   if (command === "publish") {
     if (!values.file) throw new Error("--file is required");
     output(
@@ -225,10 +256,20 @@ export async function main(argv: string[]) {
     return;
   }
   const readRpc =
+    profile?.readRpc ??
     process.env.READ_RPC_URL ??
     process.env.WRITE_RPC_URL ??
     "http://127.0.0.1:8545";
   const reader = clientFor(readRpc);
+  const deploymentFor = async (client: typeof reader) =>
+    readDeployment(
+      client,
+      profile ?? {
+        network: "ethereum",
+        chainId: await client.getChainId(),
+        product: address(process.env.PRODUCT_ADDRESS),
+      },
+    );
   if (command === "position") {
     const id = fixedHex(values.market, 32);
     const block = await reader.getBlock();
@@ -237,6 +278,7 @@ export async function main(argv: string[]) {
       id,
       address(values.user),
       block.number,
+      profile ? (await deploymentFor(reader)).core : CORE,
     );
     output({
       ...state,
@@ -246,16 +288,19 @@ export async function main(argv: string[]) {
     });
     return;
   }
-  const product = productConfig(address(process.env.PRODUCT_ADDRESS));
-  const marketTenor = Number(uint(uint(values.tenor ?? "90", 32) * DAY, 32));
+  const requestedTenor = values.tenor
+    ? Number(uint(uint(values.tenor, 32) * DAY, 32))
+    : undefined;
   if (command === "book") {
-    const tenors = values.tenor
-      ? [marketTenor]
-      : await reader.readContract({ ...product, functionName: "tenors" });
+    const deployment = await deploymentFor(reader);
+    const tenors =
+      requestedTenor === undefined ? deployment.tenors : [requestedTenor];
     const books = await Promise.all(
       tenors.map(
         (tenor) =>
-          api(`/book?tenor=${tenor}&template=${TEMPLATE}`) as Promise<WireBook>,
+          api(
+            `/book?tenor=${tenor}&template=${deployment.template}`,
+          ) as Promise<WireBook>,
       ),
     );
     if (values.json) output(books);
@@ -267,16 +312,32 @@ export async function main(argv: string[]) {
       throw new Error("Choose sign lend or sign borrow");
     if (Boolean(values.tick) === Boolean(values.apr))
       throw new Error("Provide exactly one of --tick and --apr");
+    if (values.revolving && (side !== "lend" || values["blue-market"]))
+      throw new Error("Revolving bids require wallet funding");
+    if (values["blue-market"] && (side !== "lend" || !values.salt))
+      throw new Error(
+        "Blue funding requires sign lend with the salt from blue-supply",
+      );
     const account = privateKeyToAccount(fixedHex(process.env.PRIVATE_KEY, 32));
-    const [chainId, block] = await Promise.all([
-      reader.getChainId(),
+    const [deployment, block] = await Promise.all([
+      deploymentFor(reader),
       reader.getBlock(),
     ]);
-    const marketTerms = await reader.readContract({
-      ...product,
-      functionName: "marketTerms",
-      args: [marketTenor, block.timestamp],
-    });
+    const { chainId } = deployment;
+    const product = productConfig(deployment.product);
+    const defaultTenor = 90 * Number(DAY);
+    const marketTenor =
+      requestedTenor ??
+      (deployment.tenors.includes(defaultTenor)
+        ? defaultTenor
+        : deployment.tenors[0]);
+    const marketTerms = await previewMarketTerms(
+      reader,
+      deployment.product,
+      marketTenor,
+      block.timestamp,
+      block.number,
+    );
     const tick = values.tick
       ? Number(uint(values.tick, 16))
       : proposedTick(
@@ -291,24 +352,30 @@ export async function main(argv: string[]) {
       start: values.start ? uint(values.start, 64) : block.timestamp,
       expiry: block.timestamp + uint(values["expires-in"], 64),
       tick,
-      maxAssets: uint(rawDecimal(values.cap ?? "", 6), 128),
+      maxAssets: uint(
+        rawDecimal(values.cap ?? "", deployment.loanDecimals),
+        128,
+      ),
       continuousFeeCap: Number(
         uint(values["fee-cap"] ?? marketTerms.continuousFee, 32),
       ),
       allowedTaker: values["allowed-taker"]
         ? address(values["allowed-taker"])
         : zeroAddress,
-      templateCommitment: await reader.readContract({
-        ...product,
-        functionName: "templateCommitment",
-      }),
+      templateCommitment: deployment.template,
       salt: values.salt
         ? fixedHex(values.salt, 32)
         : `0x${randomBytes(32).toString("hex")}`,
       wethPerUnitWad:
         side === "borrow" ? uint(values["weth-per-unit-wad"], 128) : 0n,
       maxWeth: side === "borrow" ? uint(values["max-weth"], 128) : 0n,
+      revolving: values.revolving ?? false,
+      blueMarketId: values["blue-market"]
+        ? fixedHex(values["blue-market"], 32)
+        : NO_BLUE_MARKET,
     };
+    if (values["blue-market"] && quote.blueMarketId === NO_BLUE_MARKET)
+      throw new Error("Choose a nonzero Blue market ID");
     const signature = await account.signTypedData(
       typedQuote(chainId, product.address, quote),
     );
@@ -318,6 +385,14 @@ export async function main(argv: string[]) {
       functionName: "validateQuote",
       args: [quote, signature],
     });
+    const [fundingCallback, fundingAssets] =
+      quote.blueMarketId === NO_BLUE_MARKET
+        ? [null, null]
+        : await reader.readContract({
+            ...product,
+            functionName: "blueBidCapacity",
+            args: [quote, block.timestamp],
+          });
     if (values.out)
       await writeFile(values.out, `${json(signed, 2)}\n`, {
         flag: "wx",
@@ -325,9 +400,13 @@ export async function main(argv: string[]) {
       });
     output({
       id,
+      chainId,
+      product: product.address,
       ...signed,
       unitPrice: tickPrice(tick),
       indicatedAprWad: indicatedApr(tickPrice(tick), marketTenor),
+      fundingCallback,
+      fundingAssets,
       budget:
         "Changing any signed term or salt creates a new budget. Cancel the previous quote to close its budget.",
       published: values.publish ? await api("/quotes", signed) : undefined,
@@ -335,23 +414,34 @@ export async function main(argv: string[]) {
     return;
   }
 
-  const rpc = loopbackUrl(process.env.WRITE_RPC_URL ?? "http://127.0.0.1:8545");
+  const writeRpc = profile
+    ? profile.writeRpc
+    : (process.env.WRITE_RPC_URL ?? "http://127.0.0.1:8545");
+  if (!writeRpc)
+    throw new Error("Set the profile’s writeRpcEnv to a local Anvil endpoint");
+  const rpc = loopbackUrl(writeRpc);
   const client = clientFor(rpc);
   const [chainId, version] = await Promise.all([
     client.getChainId(),
     client.request({ method: "web3_clientVersion" }),
   ]);
-  if (chainId === 1 || !version.toLowerCase().includes("anvil"))
+  if (
+    Object.values(networks).some((network) => network.chainId === chainId) ||
+    !version.toLowerCase().includes("anvil")
+  )
     throw new Error(
       "Writes require a local Anvil with an isolated signing chain ID",
     );
+  const deployment = await deploymentFor(client);
+  const product = productConfig(deployment.product);
+  const { core } = deployment;
   const account = privateKeyToAccount(fixedHex(process.env.PRIVATE_KEY, 32));
   const wallet = createWalletClient({
     account,
     transport: http(rpc, { fetchOptions: { redirect: "error" } }),
   });
   const owner = account.address;
-  const common = { address: CORE, abi: midnightAbi, account } as const;
+  const common = { address: core, abi: midnightAbi, account } as const;
   const report = async (hash: Hex) => output(await receiptInfo(client, hash));
   const fromBook = async (): Promise<SignedQuote> => {
     const result = (await api(`/quotes/${fixedHex(values.id, 32)}`)) as {
@@ -377,16 +467,127 @@ export async function main(argv: string[]) {
         args: [product.address, !values.revoke, owner],
       }),
     );
+  } else if (command === "blue-supply" || command === "blue-withdraw") {
+    const marketId = fixedHex(values["blue-market"], 32);
+    const supplying = command === "blue-supply";
+    const salt =
+      supplying && values.salt === undefined
+        ? (`0x${randomBytes(32).toString("hex")}` as Hex)
+        : fixedHex(values.salt, 32);
+    const all = !supplying && values.amount === "all";
+    const assets = all ? 0n : uint(values.amount, 256);
+    if (!all && assets === 0n)
+      throw new Error("Choose a positive raw asset amount");
+    const blue = { address: deployment.blue, abi: blueAbi } as const;
+    const loan = {
+      address: deployment.market.loanToken,
+      abi: erc20Abi,
+    } as const;
+    const factory = {
+      address: deployment.blueFactory,
+      abi: blueFactoryAbi,
+    } as const;
+    const callbackFor = () =>
+      client.readContract({
+        ...factory,
+        functionName: "callbackOf",
+        args: [owner, salt],
+      });
+    const params = await readBlueMarket(
+      client,
+      blue.address,
+      marketId,
+      loan.address,
+    );
+    let callback = await callbackFor();
+    if (supplying) {
+      if (callback === zeroAddress) {
+        await receiptInfo(
+          client,
+          await wallet.writeContract({
+            ...factory,
+            chain: null,
+            functionName: "createBlueBuyCallback",
+            args: [owner, salt],
+          }),
+        );
+        callback = await callbackFor();
+      }
+      if (callback === zeroAddress)
+        throw new Error("Blue callback creation failed");
+      const approved = await client.readContract({
+        ...loan,
+        functionName: "allowance",
+        args: [owner, blue.address],
+      });
+      if (approved < assets) {
+        await receiptInfo(
+          client,
+          await wallet.writeContract({
+            ...loan,
+            chain: null,
+            functionName: "approve",
+            args: [blue.address, assets],
+          }),
+        );
+      }
+      const { request, result } = await client.simulateContract({
+        ...blue,
+        account,
+        functionName: "supply",
+        args: [params, assets, 0n, callback, "0x"],
+      });
+      if (result[1] === 0n)
+        throw new Error("Supply would mint zero Blue shares");
+      const receipt = await receiptInfo(
+        client,
+        await wallet.writeContract({ ...request, chain: null }),
+      );
+      output({ ...receipt, callback, salt, marketId });
+    } else {
+      if (callback === zeroAddress)
+        throw new Error("No Blue callback for this maker and salt");
+      const shares = all
+        ? (
+            await client.readContract({
+              ...blue,
+              functionName: "position",
+              args: [marketId, callback],
+            })
+          )[0]
+        : 0n;
+      if (all && shares === 0n)
+        throw new Error("The callback has no Blue supply shares");
+      const { request } = await client.simulateContract({
+        ...blue,
+        account,
+        functionName: "withdraw",
+        args: [params, assets, shares, callback, owner],
+      });
+      const receipt = await receiptInfo(
+        client,
+        await wallet.writeContract({ ...request, chain: null }),
+      );
+      output({ ...receipt, callback, salt, marketId });
+    }
   } else if (command === "approve") {
-    const token =
-      values.token === "usdc"
-        ? USDC
-        : values.token === "weth"
-          ? WETH
+    const loanToken = deployment.market.loanToken;
+    const name = values.token?.toLowerCase();
+    let token =
+      name === "loan" || name === deployment.loanSymbol.toLowerCase()
+        ? loanToken
+        : name === "weth"
+          ? deployment.wrapped
           : undefined;
+    if (name && isAddress(name)) {
+      token = [
+        loanToken,
+        ...deployment.market.collateralParams.map(({ token }) => token),
+      ].find((candidate) => candidate.toLowerCase() === name);
+    }
     const spender =
       values.spender === "core"
-        ? CORE
+        ? core
         : values.spender === "product"
           ? product.address
           : undefined;
@@ -400,16 +601,30 @@ export async function main(argv: string[]) {
         args: [spender, uint(values.amount, 256)],
       }),
     );
+  } else if (command === "replenish") {
+    const { quote } = await fromBook();
+    if (!quote.revolving || quote.maker !== owner)
+      throw new Error("Expected your revolving bid");
+    await report(
+      await wallet.writeContract({
+        ...product,
+        chain: null,
+        functionName: "redeemAndReplenish",
+        args: [quote, fixedHex(values.market, 32), uint(values.units, 128)],
+      }),
+    );
   } else if (command === "fill") {
     const { quote, signature } = await fromBook();
     const req = {
       units: uint(values.units, 128),
       assetLimit: uint(values.limit, 256),
-      collateralIndex: Number(uint(values.index ?? (quote.buy ? "1" : "0"), 8)),
+      collateralIndex: Number(
+        uint(values.index ?? (quote.buy ? deployment.wrappedIndex : 0), 8),
+      ),
       collateralAssets: uint(values.collateral ?? "0", 128),
     };
-    const actors = [quote.maker, owner, product.address, CORE];
-    const before = await balances(client, actors);
+    const actors = [quote.maker, owner, product.address, core];
+    const before = await balances(client, actors, deployment);
     const { request } = await client.simulateContract({
       ...product,
       account,
@@ -417,13 +632,21 @@ export async function main(argv: string[]) {
       args: [quote, signature, req],
     });
     const hash = await wallet.writeContract({ ...request, chain: null });
-    const result = await fillReport(client, hash, product.address);
+    const result = await fillReport(client, hash, product.address, core);
     output({
       ...result,
-      remaining: quote.maxAssets - result.consumed,
+      remaining: (
+        await client.readContract({
+          ...product,
+          functionName: "quoteStatus",
+          args: [quote],
+          blockNumber: result.block,
+        })
+      )[3],
       balanceDeltas: deltas(
         before,
-        await balances(client, actors, result.block),
+        await balances(client, actors, deployment, result.block),
+        deployment,
       ),
     });
   } else if (command === "cancel") {
@@ -453,10 +676,10 @@ export async function main(argv: string[]) {
     ["repay", "redeem", "withdraw-collateral", "liquidate"].includes(command)
   ) {
     const id = fixedHex(values.market, 32);
-    const { market, callback, data } = await nativeInput(client, id);
+    const { market, callback, data } = await nativeInput(client, id, core);
     const borrower = command === "liquidate" ? address(values.user) : owner;
-    const actors = [owner, borrower, CORE];
-    const before = await balances(client, actors);
+    const actors = [owner, borrower, core];
+    const before = await balances(client, actors, deployment);
     const units = uint(values.units ?? "0", 128);
     let hash: Hex;
     if (command === "repay") {
@@ -489,7 +712,7 @@ export async function main(argv: string[]) {
     } else {
       const args = [
         market,
-        uint(values.index ?? "1", 8),
+        uint(values.index ?? deployment.wrappedIndex, 8),
         uint(values.amount ?? "0", 128),
         units,
         borrower,
@@ -520,21 +743,22 @@ export async function main(argv: string[]) {
       abi: midnightAbi,
       eventName: ["Repay", "Withdraw", "WithdrawCollateral", "Liquidate"],
       logs: result.receipt.logs.filter(
-        (entry) => entry.address.toLowerCase() === CORE.toLowerCase(),
+        (entry) => entry.address.toLowerCase() === core.toLowerCase(),
       ),
     });
     output({
       ...result,
       id,
       maturity: market.maturity,
-      position: await position(client, id, borrower, result.block),
+      position: await position(client, id, borrower, result.block, core),
       nativeEvents: nativeEvents.map(({ args, eventName }) => ({
         eventName,
         args,
       })),
       balanceDeltas: deltas(
         before,
-        await balances(client, actors, result.block),
+        await balances(client, actors, deployment, result.block),
+        deployment,
       ),
     });
   } else {

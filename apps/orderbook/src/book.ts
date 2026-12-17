@@ -1,10 +1,9 @@
 import { type Address, type Hex, type PublicClient, parseAbiItem } from "viem";
 import {
-  CORE,
-  TEMPLATE,
-  USDC,
+  type Deployment,
+  NO_BLUE_MARKET,
+  ORACLE_PRICE_SCALE,
   WAD,
-  WETH,
   type SignedQuote,
   allowance,
   balance,
@@ -14,6 +13,7 @@ import {
   midnightAbi,
   oracleAbi,
   prices,
+  previewMarketTerms,
   productConfig,
   settle,
   tickPrice,
@@ -32,6 +32,9 @@ export type BookStatus =
   | "currently unfillable";
 
 const min = (a: bigint, b: bigint) => (a < b ? a : b);
+const askEvent = parseAbiItem(
+  "event AskMatched(bytes32 indexed askDigest, bytes32 indexed bidDigest, bytes32 indexed marketId, uint128 units, uint256 buyerAssets, uint256 sellerAssets)",
+);
 const fillEvent = parseAbiItem(
   "event Filled(bytes32 indexed digest, bytes32 indexed group, bytes32 indexed marketId, address maker, address taker, bool buy, uint32 tenor, uint256 maturity, uint128 units, uint256 buyerAssets, uint256 sellerAssets)",
 );
@@ -50,20 +53,24 @@ export function snapshotStale(timestamp: bigint, now: bigint, maxAge: bigint) {
 
 export class Book {
   readonly client: PublicClient;
-  readonly product: Address;
+  readonly deployment: Deployment;
+
+  get product(): Address {
+    return this.deployment.product;
+  }
   readonly store: QuoteStore;
   readonly fromBlock: bigint;
   readonly staleAfter: bigint;
 
   constructor(
     client: PublicClient,
-    product: Address,
+    deployment: Deployment,
     store: QuoteStore,
     fromBlock: bigint,
     staleAfter = 120n,
   ) {
     this.client = client;
-    this.product = product;
+    this.deployment = deployment;
     this.store = store;
     this.fromBlock = fromBlock;
     this.staleAfter = staleAfter;
@@ -81,15 +88,56 @@ export class Book {
   }
 
   async publish(signed: SignedQuote) {
-    const chainId = await this.client.getChainId();
+    const { chainId } = this.deployment;
+    const product = productConfig(this.product);
     const id = await this.client.readContract({
-      ...productConfig(this.product),
+      ...product,
       functionName: "validateQuote",
       args: [signed.quote, signed.signature],
     });
     if (id !== digestQuote(chainId, this.product, signed.quote))
       throw new Error("Quote domain mismatch");
-    return { id, created: await this.store.put(id, signed) };
+    if (signed.quote.blueMarketId !== NO_BLUE_MARKET) {
+      await this.client.readContract({
+        ...product,
+        functionName: "blueBidCapacity",
+        args: [signed.quote, signed.quote.start],
+      });
+    }
+    const snapshot = await this.snapshot();
+    return {
+      id,
+      created: await this.store.put(id, signed, {
+        receivedAt: BigInt(Math.floor(Date.now() / 1000)),
+        blockNumber: snapshot.blockNumber,
+        timestamp: snapshot.timestamp,
+      }),
+    };
+  }
+
+  async reserved(wallet: Address, buy: boolean) {
+    const snapshot = await this.snapshot();
+    const entries = (await this.store.all()).filter(
+      ({ signed: { quote: q } }) =>
+        q.maker === wallet &&
+        q.buy === buy &&
+        q.expiry >= snapshot.timestamp &&
+        q.blueMarketId === NO_BLUE_MARKET,
+    );
+    const amounts = await Promise.all(
+      entries.map(async ({ signed: { quote } }) => {
+        const [, , , remaining, cancelled, posted] =
+          await this.client.readContract({
+            ...productConfig(this.product),
+            functionName: "quoteStatus",
+            args: [quote],
+            blockNumber: snapshot.blockNumber,
+          });
+        if (cancelled || !remaining) return 0n;
+        return buy ? remaining : quote.maxWeth - posted;
+      }),
+    );
+    return amounts.reduce((sum, amount) => sum + amount, 0n);
   }
 
   async get(id: Hex) {
@@ -98,9 +146,28 @@ export class Book {
     const snapshot = await this.snapshot();
     const [state, fills] = await Promise.all([
       this.state(id, signed, snapshot),
-      this.fills(id, snapshot.blockNumber),
+      this.fills(id, snapshot.blockNumber, !signed.quote.buy),
     ]);
-    return { id, signed, snapshot, state, fills };
+    return {
+      id,
+      chainId: this.deployment.chainId,
+      product: this.product,
+      signed,
+      snapshot,
+      state,
+      fills: fills.map((fill) =>
+        fill.digest === id
+          ? fill
+          : {
+              ...fill,
+              digest: id,
+              group: state.group,
+              buy: false,
+              maker: fill.taker,
+              taker: fill.maker,
+            },
+      ),
+    };
   }
 
   async list(tenor: number, template: Hex) {
@@ -111,17 +178,38 @@ export class Book {
       args: [tenor],
       blockNumber: snapshot.blockNumber,
     });
-    if (!supported || template !== TEMPLATE)
+    if (!supported || template !== this.deployment.template)
       throw new RangeError("Unsupported tenor or template");
     const entries = (await this.store.all()).filter(
       ({ signed: { quote } }) =>
         quote.tenor === tenor && quote.templateCommitment === template,
     );
-    const rows = await Promise.all(
-      entries.map(({ id, signed }) => this.state(id, signed, snapshot)),
-    );
+    const collateralPrice = this.readCollateralPrice(snapshot.blockNumber);
+    const [rows, price] = await Promise.all([
+      Promise.all(
+        entries.map(async ({ id, signed, publication }) => ({
+          ...(await this.state(id, signed, snapshot, collateralPrice)),
+          publishedBlock: publication?.blockNumber ?? 0n,
+          receivedAt: publication?.receivedAt ?? 0n,
+        })),
+      ),
+      collateralPrice,
+    ]);
     return {
       snapshot,
+      collateralPricing:
+        price === null
+          ? null
+          : {
+              price,
+              lltv: this.deployment.market.collateralParams[
+                this.deployment.wrappedIndex
+              ].lltv,
+            },
+      chainId: this.deployment.chainId,
+      product: this.product,
+      loanSymbol: this.deployment.loanSymbol,
+      loanDecimals: this.deployment.loanDecimals,
       tenor,
       template,
       maturity: "execution time + tenor",
@@ -130,32 +218,77 @@ export class Book {
     };
   }
 
-  async state(id: Hex, { quote: q }: SignedQuote, snapshot: Snapshot) {
+  private readCollateralPrice(blockNumber: bigint) {
+    const { market, wrappedIndex } = this.deployment;
+    return this.client
+      .readContract({
+        address: market.collateralParams[wrappedIndex].oracle,
+        abi: oracleAbi,
+        functionName: "price",
+        blockNumber,
+      })
+      .catch(() => null);
+  }
+
+  async state(
+    id: Hex,
+    { quote: q }: SignedQuote,
+    snapshot: Snapshot,
+    collateralPrice?: Promise<bigint | null>,
+  ) {
     const { blockNumber, timestamp } = snapshot;
     const product = { ...productConfig(this.product), blockNumber };
-    const core = { address: CORE, abi: midnightAbi, blockNumber } as const;
-    const makerToken = q.buy ? USDC : WETH;
-    const makerSpender = q.buy ? CORE : this.product;
-    const [statusResult, authorized, funds, approved, terms] =
-      await Promise.all([
-        this.client.readContract({
-          ...product,
-          functionName: "quoteStatus",
-          args: [q],
-        }),
-        this.client.readContract({
-          ...core,
-          functionName: "isAuthorized",
-          args: [q.maker, this.product],
-        }),
-        balance(this.client, makerToken, q.maker, blockNumber),
-        allowance(this.client, makerToken, q.maker, makerSpender, blockNumber),
-        this.client.readContract({
-          ...product,
-          functionName: "marketTerms",
-          args: [q.tenor, timestamp],
-        }),
-      ]);
+    const deployment = this.deployment;
+    const core = {
+      address: deployment.core,
+      abi: midnightAbi,
+      blockNumber,
+    } as const;
+    const makerToken = q.buy ? deployment.market.loanToken : deployment.wrapped;
+    const makerSpender = q.buy ? deployment.core : this.product;
+    const blueFunded = q.blueMarketId !== NO_BLUE_MARKET;
+    const fundingRead = blueFunded
+      ? this.client
+          .readContract({
+            ...product,
+            functionName: "blueBidCapacity",
+            args: [q, timestamp],
+          })
+          .then(([callback, assets]) => ({ callback, assets }))
+          .catch(() => null)
+      : Promise.all([
+          balance(this.client, makerToken, q.maker, blockNumber),
+          allowance(
+            this.client,
+            makerToken,
+            q.maker,
+            makerSpender,
+            blockNumber,
+          ),
+        ]).then(([funds, approved]) => ({
+          callback: null,
+          assets: min(funds, approved),
+        }));
+    const [statusResult, authorized, fundingResult, terms] = await Promise.all([
+      this.client.readContract({
+        ...product,
+        functionName: "quoteStatus",
+        args: [q],
+      }),
+      this.client.readContract({
+        ...core,
+        functionName: "isAuthorized",
+        args: [q.maker, this.product],
+      }),
+      fundingRead,
+      previewMarketTerms(
+        this.client,
+        this.product,
+        q.tenor,
+        timestamp,
+        blockNumber,
+      ),
+    ]);
     const [digest, group, consumed, remaining, cancelled, posted] =
       statusResult;
     if (digest !== id)
@@ -165,7 +298,7 @@ export class Book {
     const p = prices(q.buy, q.tick, terms.settlementFee);
     const unitPrice = tickPrice(q.tick);
     const remainingCollateral = q.maxWeth - posted;
-    const funding = min(funds, approved);
+    const funding = fundingResult?.assets ?? 0n;
     const makerAssets = q.buy ? min(remaining, funding) : remaining;
     let estimatedUnits = min(
       (1n << 128n) - 1n,
@@ -191,8 +324,11 @@ export class Book {
       fundingStatus = "continuous fee above cap";
     else if (!q.buy && remainingCollateral === 0n)
       fundingStatus = "collateral budget exhausted";
+    else if (fundingResult === null) fundingStatus = "Blue funding unavailable";
     else if (funding === 0n)
-      fundingStatus = "maker allowance or balance missing";
+      fundingStatus = blueFunded
+        ? "no withdrawable Blue liquidity"
+        : "maker allowance or balance missing";
     else if (sideAmounts.sellerAssets === 0n)
       fundingStatus = "dust at the current fee and funding";
     else if (terms.initialized) {
@@ -212,32 +348,29 @@ export class Book {
           "maker has an opposite position at the snapshot maturity";
     }
     if (!q.buy && !fundingStatus && !terms.initialized) {
-      const market = await this.client.readContract({
-        ...product,
-        functionName: "canonicalMarket",
-      });
-      const collateral = market.collateralParams[1];
-      try {
-        const oraclePrice = await this.client.readContract({
-          address: collateral.oracle,
-          abi: oracleAbi,
-          functionName: "price",
-          blockNumber,
-        });
+      const collateral =
+        deployment.market.collateralParams[deployment.wrappedIndex];
+      const oraclePrice = await (collateralPrice ??
+        this.readCollateralPrice(blockNumber));
+      if (oraclePrice === null) {
+        fundingStatus = "oracle price unavailable";
+      } else {
         const plannedWeth = ceilDiv(estimatedUnits * q.wethPerUnitWad, WAD);
         const maxDebt =
-          (((plannedWeth * oraclePrice) / 10n ** 36n) * collateral.lltv) / WAD;
+          (((plannedWeth * oraclePrice) / ORACLE_PRICE_SCALE) *
+            collateral.lltv) /
+          WAD;
         if (maxDebt < estimatedUnits)
-          fundingStatus = "signed WETH is insufficient at the snapshot price";
-      } catch {
-        fundingStatus = "oracle price unavailable";
+          fundingStatus =
+            "signed collateral is insufficient at the snapshot price";
       }
     }
 
-    let status: BookStatus = consumed > 0n ? "partially filled" : "active";
+    let status: BookStatus =
+      remaining < q.maxAssets ? "partially filled" : "active";
     if (cancelled) status = "cancelled";
-    else if (remaining === 0n) status = "exhausted";
     else if (timestamp > q.expiry) status = "expired";
+    else if (remaining === 0n) status = "exhausted";
     else if (timestamp < q.start) status = "future";
     else if (fundingStatus) status = "currently unfillable";
     if (status !== "active" && status !== "partially filled")
@@ -248,9 +381,11 @@ export class Book {
       group,
       maker: q.maker,
       buy: q.buy,
+      revolving: q.revolving,
       tick: q.tick,
       tenor: q.tenor,
       unitPrice,
+      settlementFee: terms.settlementFee,
       indicatedAprWad: indicatedApr(unitPrice, q.tenor),
       start: q.start,
       expiry: q.expiry,
@@ -260,32 +395,69 @@ export class Book {
       estimatedUnits,
       status,
       fundingStatus,
+      fundingSource: blueFunded ? "blue" : q.buy ? "wallet" : "collateral",
+      fundingCallback: fundingResult?.callback ?? null,
       funding,
       wethPosted: posted,
       remainingCollateral,
+      collateralUnits:
+        !q.buy && estimatedUnits > 0n
+          ? (min(funding, remainingCollateral) * WAD) / q.wethPerUnitWad
+          : 0n,
+      availableAssets:
+        estimatedUnits === 0n
+          ? 0n
+          : q.buy
+            ? sideAmounts.buyerAssets
+            : sideAmounts.sellerAssets,
     };
   }
 
-  async fills(id: Hex, toBlock: bigint) {
+  async fills(id: Hex | undefined, toBlock: bigint, includeMatches = false) {
     const events = [];
     for (let start = this.fromBlock; start <= toBlock; start += 2000n) {
       const end = min(start + 1999n, toBlock);
+      const matches =
+        includeMatches && id
+          ? await this.client.getLogs({
+              address: this.product,
+              event: askEvent,
+              args: { askDigest: id },
+              fromBlock: start,
+              toBlock: end,
+              strict: true,
+            })
+          : [];
       const logs = await this.client.getLogs({
         address: this.product,
         event: fillEvent,
-        args: { digest: id },
+        args: id
+          ? { digest: [id, ...matches.map((m) => m.args.bidDigest)] }
+          : undefined,
         fromBlock: start,
         toBlock: end,
         strict: true,
       });
       events.push(
-        ...logs.map(({ args, transactionHash, blockNumber, logIndex }) => ({
-          ...args,
-          transactionHash,
-          blockNumber,
-          logIndex,
-          executionTimestamp: args.maturity - BigInt(args.tenor),
-        })),
+        ...logs
+          .filter(
+            (log) =>
+              !id ||
+              log.args.digest === id ||
+              matches.some(
+                (m) =>
+                  m.transactionHash === log.transactionHash &&
+                  m.args.bidDigest === log.args.digest &&
+                  m.logIndex === log.logIndex + 1,
+              ),
+          )
+          .map(({ args, transactionHash, blockNumber, logIndex }) => ({
+            ...args,
+            transactionHash,
+            blockNumber,
+            logIndex,
+            executionTimestamp: args.maturity - BigInt(args.tenor),
+          })),
       );
     }
     return events;

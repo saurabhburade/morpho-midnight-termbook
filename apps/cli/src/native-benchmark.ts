@@ -19,6 +19,7 @@ import {
   type SignedQuote,
   midnightAbi,
   productConfig,
+  previewMarketTerms,
   settle,
 } from "../../../packages/sdk/src/index.ts";
 import { receiptInfo } from "./commands.ts";
@@ -113,11 +114,7 @@ export async function compareNative({
       }),
     );
   }
-  const terms = await client.readContract({
-    ...config,
-    functionName: "marketTerms",
-    args: [q.tenor, timestamp],
-  });
+  const terms = await previewMarketTerms(client, product, q.tenor, timestamp);
   assert.equal(terms.initialized, initialized);
   const group = await client.readContract({
     ...config,

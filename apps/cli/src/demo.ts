@@ -22,6 +22,7 @@ import {
   TEMPLATE,
   USDC,
   WETH,
+  address,
   clientFor,
   fixture,
   json,
@@ -31,6 +32,8 @@ import {
   position,
   productAbi,
   productConfig,
+  previewMarketTerms,
+  readDeployment,
   settle,
   unitsForBidPayment,
 } from "../../../packages/sdk/src/index.ts";
@@ -112,7 +115,7 @@ try {
     chain: null,
     abi: productAbi,
     bytecode: artifact.bytecode.object,
-    args: [CORE, TEMPLATE, WETH, fixture.tenors],
+    args: [CORE, TEMPLATE, WETH, fixture.tenors, address(fixture.blueFactory)],
   });
   const deployment = await receiptInfo(client, deploy);
   const product = deployment.receipt.contractAddress;
@@ -120,7 +123,12 @@ try {
   measured("product deployment", deployment);
   log("deployment", deployment);
   const store = new QuoteStore(directory);
-  const book = new Book(client, product, store, deployment.block);
+  const marketDeployment = await readDeployment(client, {
+    network: "ethereum",
+    chainId: 31337,
+    product,
+  });
+  const book = new Book(client, marketDeployment, store, deployment.block);
   const server = createBookServer(book).listen(0, "127.0.0.1");
   await once(server, "listening");
   const listening = server.address();
@@ -132,6 +140,7 @@ try {
     WRITE_RPC_URL: rpc,
     PRODUCT_ADDRESS: product,
     BOOK_URL: `http://127.0.0.1:${listening.port}`,
+    TERM_DEPLOYMENTS_FILE: "",
   };
 
   async function cli(
@@ -330,11 +339,23 @@ try {
     log("tenorBooks", books);
     console.log(await cli(null, ["book", "--tenor", 90], true));
 
-    const terms = await client.readContract({
-      ...productConfig(product),
-      functionName: "marketTerms",
-      args: [tenor, (await client.getBlock()).timestamp],
-    });
+    const terms = await previewMarketTerms(
+      client,
+      product,
+      tenor,
+      (await client.getBlock()).timestamp,
+    );
+    assert.equal(terms.initialized, false);
+    assert.equal(
+      await client.readContract({
+        address: CORE,
+        abi: midnightAbi,
+        functionName: "tickSpacing",
+        args: [terms.marketId],
+      }),
+      0,
+      "A pricing preview must leave the fork state unchanged",
+    );
     const askUnits = 4000n * dollar;
     const askMax = settle(
       false,
@@ -532,7 +553,7 @@ try {
     measured("quote cancellation", askCancel);
     const restarted = new Book(
       client,
-      product,
+      marketDeployment,
       new QuoteStore(directory),
       deployment.block,
     );

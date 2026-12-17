@@ -13,12 +13,19 @@ import {
   fixedHex,
   json,
   parseSignedQuote,
+  uint,
 } from "../../../packages/sdk/src/index.ts";
 import type { Hex } from "viem";
 
 function hasCode(error: unknown, code: string) {
   return error instanceof Error && "code" in error && error.code === code;
 }
+
+export type Publication = {
+  receivedAt: bigint;
+  blockNumber: bigint;
+  timestamp: bigint;
+};
 
 export class QuoteStore {
   readonly directory: string;
@@ -27,11 +34,11 @@ export class QuoteStore {
     this.directory = directory;
   }
 
-  async put(digest: Hex, signed: SignedQuote) {
+  async put(digest: Hex, signed: SignedQuote, publication?: Publication) {
     await mkdir(this.directory, { recursive: true });
     const destination = join(this.directory, `${fixedHex(digest, 32)}.json`);
     const pending = join(this.directory, `.${randomUUID()}.tmp`);
-    await writeFile(pending, `${json(signed)}\n`, {
+    await writeFile(pending, `${json({ ...signed, publication })}\n`, {
       flag: "wx",
       mode: 0o600,
       flush: true,
@@ -47,20 +54,31 @@ export class QuoteStore {
     }
   }
 
-  async get(digest: Hex): Promise<SignedQuote | null> {
+  private async entry(digest: Hex) {
     try {
-      return parseSignedQuote(
-        JSON.parse(
-          await readFile(
-            join(this.directory, `${fixedHex(digest, 32)}.json`),
-            "utf8",
-          ),
+      const raw = JSON.parse(
+        await readFile(
+          join(this.directory, `${fixedHex(digest, 32)}.json`),
+          "utf8",
         ),
       );
+      const signed = parseSignedQuote(raw);
+      const publication: Publication | undefined = raw.publication
+        ? {
+            receivedAt: uint(raw.publication.receivedAt, 64),
+            blockNumber: uint(raw.publication.blockNumber, 64),
+            timestamp: uint(raw.publication.timestamp, 64),
+          }
+        : undefined;
+      return { signed, ...(publication ? { publication } : {}) };
     } catch (error) {
       if (hasCode(error, "ENOENT")) return null;
       throw error;
     }
+  }
+
+  async get(digest: Hex): Promise<SignedQuote | null> {
+    return (await this.entry(digest))?.signed ?? null;
   }
 
   async all() {
@@ -74,9 +92,9 @@ export class QuoteStore {
         .sort()
         .map(async (file) => {
           const id = fixedHex(file.slice(0, -5), 32);
-          const signed = await this.get(id);
-          if (!signed) throw new Error(`Quote disappeared from store: ${id}`);
-          return { id, signed };
+          const entry = await this.entry(id);
+          if (!entry) throw new Error(`Quote disappeared from store: ${id}`);
+          return { id, ...entry };
         }),
     );
   }

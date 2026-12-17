@@ -3,17 +3,20 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
-  TEMPLATE,
   address,
   clientFor,
   fixedHex,
   fixture,
   json,
+  networks,
   parseSignedQuote,
+  readDeployment,
   uint,
 } from "../../../packages/sdk/src/index.ts";
+import { configuredProfiles } from "../../deployment-config.ts";
 import { Book } from "./book.ts";
 import { QuoteStore } from "./store.ts";
 
@@ -36,15 +39,72 @@ function send(response: ServerResponse, status: number, payload: unknown) {
   response.end(json(payload));
 }
 
-export function createBookServer(book: Book) {
+export function createBookServer(
+  input: Book | ReadonlyMap<string, Book>,
+) {
+  const books: ReadonlyMap<string, Book> =
+    input instanceof Book ? new Map([["default", input]]) : input;
   return createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://localhost");
     try {
+      if (request.method === "GET" && url.pathname === "/deployments") {
+        send(
+          response,
+          200,
+          Array.from(books, ([id, { deployment }]) => ({
+            id,
+            network: deployment.network,
+            chainId: deployment.chainId,
+            canonicalChainId: networks[deployment.network].chainId,
+            core: deployment.core,
+            product: deployment.product,
+            template: deployment.template,
+            tenors: deployment.tenors,
+            loanToken: deployment.market.loanToken,
+            loanSymbol: deployment.loanSymbol,
+            loanDecimals: deployment.loanDecimals,
+            collateralSymbol: deployment.collateralSymbol,
+            collateralDecimals: deployment.collateralDecimals,
+            wrappedCollateral: deployment.wrapped,
+            wrappedCollateralIndex: deployment.wrappedIndex,
+            bidFunding: "wallet",
+            bidFundingModes: ["wallet", "blue"],
+          })),
+        );
+        return;
+      }
+      const id = url.searchParams.get("deployment");
+      const book = id
+        ? books.get(id)
+        : books.size === 1
+          ? books.values().next().value
+          : undefined;
+      if (!book)
+        throw new RangeError("Choose a deployment from GET /deployments");
+      if (request.method === "GET" && url.pathname === "/reserved") {
+        const wallet = address(url.searchParams.get("wallet"));
+        const buy = url.searchParams.get("side") === "bid";
+        const related = buy
+          ? [...books.values()].filter(
+              (other) =>
+                other.deployment.chainId === book.deployment.chainId &&
+                other.deployment.core === book.deployment.core &&
+                other.deployment.market.loanToken ===
+                  book.deployment.market.loanToken,
+            )
+          : [book];
+        const amounts = await Promise.all(
+          related.map((item) => item.reserved(wallet, buy)),
+        );
+        send(response, 200, {
+          reserved: amounts.reduce((sum, value) => sum + value, 0n),
+        });
+        return;
+      }
       if (request.method === "POST" && url.pathname === "/quotes") {
         try {
-          const result = await book.publish(
-            parseSignedQuote(await body(request)),
-          );
+          const signed = parseSignedQuote(await body(request));
+          const result = await book.publish(signed);
           send(response, result.created ? 201 : 200, result);
         } catch (error) {
           const message =
@@ -68,7 +128,7 @@ export function createBookServer(book: Book) {
       } else if (request.method === "GET" && url.pathname === "/book") {
         const tenor = Number(uint(url.searchParams.get("tenor"), 32));
         const template = fixedHex(
-          url.searchParams.get("template") ?? TEMPLATE,
+          url.searchParams.get("template") ?? book.deployment.template,
           32,
         );
         send(response, 200, await book.list(tenor, template));
@@ -92,18 +152,50 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-  const product = address(process.env.PRODUCT_ADDRESS);
-  const client = clientFor(process.env.READ_RPC_URL ?? "http://127.0.0.1:8545");
-  const store = new QuoteStore(process.env.BOOK_DIR ?? ".data/quotes");
-  const book = new Book(
-    client,
-    product,
-    store,
-    BigInt(process.env.PRODUCT_FROM_BLOCK ?? fixture.blockNumber + 1),
-  );
-  createBookServer(book).listen(
+  const directory = process.env.BOOK_DIR ?? ".data/quotes";
+  const profiles = await configuredProfiles();
+  const books = new Map<string, Book>();
+  if (profiles) {
+    for (const profile of profiles) {
+      const client = clientFor(profile.readRpc);
+      const deployment = await readDeployment(client, profile);
+      const domain = `${deployment.chainId}-${deployment.product.toLowerCase()}`;
+      books.set(
+        profile.id,
+        new Book(
+          client,
+          deployment,
+          new QuoteStore(join(directory, domain)),
+          profile.fromBlock,
+        ),
+      );
+    }
+  } else {
+    const product = address(process.env.PRODUCT_ADDRESS);
+    const client = clientFor(
+      process.env.READ_RPC_URL ?? "http://127.0.0.1:8545",
+    );
+    const deployment = await readDeployment(client, {
+      network: "ethereum",
+      chainId: await client.getChainId(),
+      product,
+    });
+    books.set(
+      "default",
+      new Book(
+        client,
+        deployment,
+        new QuoteStore(directory),
+        BigInt(process.env.PRODUCT_FROM_BLOCK ?? fixture.blockNumber + 1),
+      ),
+    );
+  }
+  createBookServer(books).listen(
     Number(process.env.BOOK_PORT ?? 8080),
     process.env.BOOK_HOST ?? "127.0.0.1",
-    () => console.log(`Quote book for ${product} is ready`),
+    () =>
+      console.log(
+        `Quote book ready for ${Array.from(books.keys()).join(", ")}`,
+      ),
   );
 }
