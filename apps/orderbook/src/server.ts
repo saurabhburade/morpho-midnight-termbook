@@ -17,6 +17,7 @@ import {
   uint,
 } from "../../../packages/sdk/src/index.ts";
 import { configuredProfiles } from "../../deployment-config.ts";
+import { createMatcher, type Relay } from "./matching.ts";
 import { Book } from "./book.ts";
 import { QuoteStore } from "./store.ts";
 
@@ -41,7 +42,9 @@ function send(response: ServerResponse, status: number, payload: unknown) {
 
 export function createBookServer(
   input: Book | ReadonlyMap<string, Book>,
+  relay?: Relay,
 ) {
+  const match = relay ? createMatcher(relay) : undefined;
   const books: ReadonlyMap<string, Book> =
     input instanceof Book ? new Map([["default", input]]) : input;
   return createServer(async (request, response) => {
@@ -105,7 +108,19 @@ export function createBookServer(
         try {
           const signed = parseSignedQuote(await body(request));
           const result = await book.publish(signed);
-          send(response, result.created ? 201 : 200, result);
+          // A failed match never rolls back publication or invites a duplicate signature.
+          const matching =
+            match && result.created
+              ? await match(book, result.id, signed).catch((error) => {
+                  console.warn(
+                    "Automatic settlement interrupted",
+                    result.id,
+                    error instanceof Error ? error.name : "unknown",
+                  );
+                  return { hashes: [], failed: true };
+                })
+              : undefined;
+          send(response, result.created ? 201 : 200, { ...result, matching });
         } catch (error) {
           const message =
             error instanceof Error && "shortMessage" in error
