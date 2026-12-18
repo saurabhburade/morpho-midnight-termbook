@@ -1,0 +1,3 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Wrapped Ether</title>
+<circle cx="32" cy="32" r="32" fill="#f2f3f5"/><path d="m32 7-15 25 15-7 15 7z" fill="#34373b"/><path d="m32 7 15 25-15-7z" fill="#8e9298"/><path d="m17 32 15 9 15-9-15-7z" fill="#3b3e43"/><path d="m32 25 15 7-15 9z" fill="#14161a"/><path d="m17 36 15 21 15-21-15 9z" fill="#7d8187"/><path d="m32 45 15-9-15 21z" fill="#33363b"/></svg>

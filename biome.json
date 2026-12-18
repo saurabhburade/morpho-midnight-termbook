@@ -12,11 +12,18 @@
       "!**/.envio",
       "!**/contracts/snapshots",
       "!**/fixtures/midnight.abi.json",
-      "!**/abi.generated.ts"
+      "!**/abi.generated.ts",
+      "!apps/web/src/components/motion",
+      "!apps/web/src/lib"
     ]
   },
   "formatter": {
     "indentStyle": "space"
+  },
+  "css": {
+    "parser": {
+      "tailwindDirectives": true
+    }
   },
   "linter": {
     "enabled": true
