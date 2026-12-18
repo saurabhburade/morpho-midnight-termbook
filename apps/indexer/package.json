@@ -1,0 +1,17 @@
+{
+  "name": "@term/indexer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "codegen": "envio codegen",
+    "codegen:test": "envio codegen --config config.test.yaml",
+    "dev": "envio dev",
+    "start": "envio start",
+    "typecheck": "tsc --noEmit",
+    "test": "pnpm codegen:test && vitest run",
+    "check": "pnpm codegen:test && tsc --noEmit -p tsconfig.test.json && vitest run"
+  },
+  "dependencies": {
+    "envio": "3.20.0"
+  }
+}

@@ -9,6 +9,7 @@
       "!**/lib",
       "!**/artifacts",
       "!**/.data",
+      "!**/.envio",
       "!**/contracts/snapshots",
       "!**/fixtures/midnight.abi.json",
       "!**/abi.generated.ts"

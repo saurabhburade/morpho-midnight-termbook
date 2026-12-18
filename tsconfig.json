@@ -11,5 +11,10 @@
     "skipLibCheck": true,
     "outDir": "dist"
   },
-  "include": ["packages/**/*.ts", "apps/**/*.ts"]
+  "include": [
+    "packages/**/*.ts",
+    "apps/cli/**/*.ts",
+    "apps/orderbook/**/*.ts",
+    "apps/deployment-config.ts"
+  ]
 }

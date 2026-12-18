@@ -1,0 +1,100 @@
+"Cumulative TermProduct execution activity, scoped to a chain and product."
+type Product {
+  id: ID!
+  fillCount: BigInt!
+  totalUnits: BigInt!
+  totalBuyerAssets: BigInt!
+  totalSellerAssets: BigInt!
+  firstFillTimestamp: BigInt!
+  lastFillTimestamp: BigInt!
+  lastBlockNumber: BigInt!
+  fills: [Fill!]! @derivedFrom(field: "product")
+  quotes: [QuoteActivity!]! @derivedFrom(field: "product")
+  markets: [MaturityMarket!]! @derivedFrom(field: "product")
+}
+
+"Observed fills of a signed quote. Does not infer its cap or cancellation status."
+type QuoteActivity {
+  id: ID!
+  product: Product!
+  digest: String! @index
+  group: String! @index
+  maker: String! @index
+  buy: Boolean!
+  tenor: BigInt!
+  fillCount: BigInt!
+  totalUnits: BigInt!
+  totalBuyerAssets: BigInt!
+  totalSellerAssets: BigInt!
+  "Buyer assets for a lend bid; seller assets for a borrow ask."
+  totalMakerAssets: BigInt!
+  firstFillTimestamp: BigInt!
+  lastFillTimestamp: BigInt!
+  fills: [Fill!]! @derivedFrom(field: "quote")
+}
+
+"A native maturity market observed through this product's fills."
+type MaturityMarket {
+  id: ID!
+  product: Product!
+  marketId: String! @index
+  maturity: BigInt! @index
+  "Different rolling tenors can converge on the same calendar maturity."
+  tenors: [BigInt!]!
+  fillCount: BigInt!
+  totalUnits: BigInt!
+  totalBuyerAssets: BigInt!
+  totalSellerAssets: BigInt!
+  firstFillTimestamp: BigInt!
+  lastFillTimestamp: BigInt!
+  fills: [Fill!]! @derivedFrom(field: "market")
+  wallets: [WalletMarket!]! @derivedFrom(field: "market")
+}
+
+"Historical participation for wallet discovery. Amounts are cumulative, not live balances."
+type WalletMarket {
+  id: ID!
+  product: Product!
+  market: MaturityMarket!
+  wallet: String! @index
+  marketId: String! @index
+  maturity: BigInt! @index
+  fillCount: BigInt!
+  lentUnits: BigInt!
+  borrowedUnits: BigInt!
+  lentAssets: BigInt!
+  borrowedAssets: BigInt!
+  firstFillTimestamp: BigInt!
+  lastFillTimestamp: BigInt! @index
+  lastBlockNumber: BigInt!
+}
+
+"One Filled log, keyed by product, transaction hash and log index within a chain."
+type Fill {
+  id: ID!
+  product: Product!
+  quote: QuoteActivity!
+  market: MaturityMarket!
+  digest: String! @index
+  group: String! @index
+  marketId: String! @index
+  maker: String! @index
+  taker: String! @index
+  lender: String! @index
+  borrower: String! @index
+  buy: Boolean!
+  tenor: BigInt!
+  maturity: BigInt!
+  units: BigInt!
+  buyerAssets: BigInt!
+  sellerAssets: BigInt!
+  executionTimestamp: BigInt! @index
+  "Compounded annualized rate from units / buyerAssets over the signed tenor, in percent."
+  lendApy: Float
+  "Compounded annualized rate from units / sellerAssets over the signed tenor, in percent."
+  borrowApy: Float
+  blockNumber: BigInt! @index
+  blockHash: String!
+  transactionHash: String! @index
+  logIndex: Int!
+}

@@ -1,0 +1,29 @@
+# Offline handler tests only. These addresses are not deployed contracts.
+name: midnight-term-product-test
+ecosystem: evm
+address_format: lowercase
+disable_default_cross_chain: true
+rollback_on_reorg: true
+contracts:
+  - name: TermProduct
+    abi_file_path: abis/TermProduct.json
+    events:
+      - event: Filled
+        field_selection:
+          transaction_fields:
+            - hash
+chains:
+  - id: 31337
+    start_block: 0
+    rpc: http://127.0.0.1:8545
+    contracts:
+      - name: TermProduct
+        address:
+          - "0x0000000000000000000000000000000000000001"
+          - "0x0000000000000000000000000000000000000002"
+  - id: 31338
+    start_block: 0
+    rpc: http://127.0.0.1:8546
+    contracts:
+      - name: TermProduct
+        address: "0x0000000000000000000000000000000000000001"

@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=./node_modules/envio/evm.schema.json
+name: midnight-term-product
+description: TermProduct on Ethereum and Base
+ecosystem: evm
+address_format: lowercase
+disable_default_cross_chain: true
+rollback_on_reorg: true
+contracts:
+  - name: TermProduct
+    abi_file_path: abis/TermProduct.json
+    events:
+      - event: Filled
+        field_selection:
+          transaction_fields:
+            - hash
+chains:
+  - id: 1
+    start_block: ${ENVIO_ETHEREUM_FROM_BLOCK}
+    max_reorg_depth: 200
+    contracts:
+      - name: TermProduct
+        address: "${ENVIO_ETHEREUM_PRODUCT_ADDRESS}"
+  - id: 8453
+    start_block: ${ENVIO_BASE_FROM_BLOCK}
+    max_reorg_depth: 200
+    contracts:
+      - name: TermProduct
+        address: "${ENVIO_BASE_PRODUCT_ADDRESS}"
