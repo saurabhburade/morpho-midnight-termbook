@@ -7,7 +7,9 @@
     "node": "26.13.0"
   },
   "scripts": {
+    "dev": "pnpm dev:fork",
     "dev:web": "pnpm --filter @midnight/web dev",
+    "dev:fork": "node --env-file-if-exists=.env scripts/dev-web-fork.mjs",
     "build:web": "pnpm --filter @midnight/web build",
     "build": "forge build --root contracts && node scripts/generate-abi.mjs --check && tsc -p tsconfig.build.json && pnpm build:web",
     "generate:abi": "forge build --root contracts && node scripts/generate-abi.mjs",
