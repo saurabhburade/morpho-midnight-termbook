@@ -1,0 +1,262 @@
+import { CircleCheck, CircleAlert, CircleX, LoaderCircle } from "lucide-react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { ConfirmationDialog } from "@/components/confirmation-dialog";
+import { InlineNotice } from "@/components/inline-notice";
+import { MorphingText } from "@/components/morphing-text";
+import { Token } from "./token";
+import { short } from "./market";
+import type { TransactionState } from "./transaction";
+
+const phases = {
+  preparing: { title: "Preparing transaction", label: "Preparing" },
+  approving: { title: "Token approval", label: "Awaiting signature" },
+  signing: { title: "Confirm in wallet", label: "Awaiting signature" },
+  confirming: { title: "Transaction", label: "Confirming" },
+  syncing: { title: "Transaction", label: "Confirmed" },
+  success: { title: "Transaction", label: "Completed" },
+  failed: { title: "Transaction", label: "Failed" },
+  rejected: { title: "Wallet request", label: "Declined" },
+  unknown: { title: "Transaction", label: "Status unknown" },
+};
+
+function StatusIcon({
+  state,
+}: {
+  state: "active" | "done" | "failed" | "warning";
+}) {
+  const reducedMotion = useReducedMotion();
+  const Icon = {
+    active: LoaderCircle,
+    done: CircleCheck,
+    failed: CircleX,
+    warning: CircleAlert,
+  }[state];
+  return (
+    <span className="transaction-status-icon" aria-hidden="true">
+      <AnimatePresence initial={false}>
+        <motion.span
+          key={state}
+          initial={
+            reducedMotion
+              ? false
+              : { opacity: 0, scale: 0.25, filter: "blur(4px)" }
+          }
+          animate={{ opacity: 1, scale: 1, filter: "blur(0px)" }}
+          exit={{ opacity: 0, scale: 0.25, filter: "blur(4px)" }}
+          transition={{
+            type: "spring",
+            duration: reducedMotion ? 0 : 0.3,
+            bounce: 0,
+          }}
+        >
+          <Icon size={18} />
+        </motion.span>
+      </AnimatePresence>
+    </span>
+  );
+}
+
+export function TransactionStatus({ state }: { state: TransactionState }) {
+  const reducedMotion = useReducedMotion();
+  const layoutTransition = {
+    duration: reducedMotion ? 0 : 0.25,
+    ease: "easeOut" as const,
+  };
+  if (state.phase === "review") return null;
+  const failed = state.phase === "failed" || state.phase === "rejected";
+  const warning = state.phase === "unknown";
+  const done = state.phase === "success" || state.phase === "syncing";
+  const status = failed
+    ? "failed"
+    : warning
+      ? "warning"
+      : done
+        ? "done"
+        : "active";
+  const current = phases[state.phase];
+  return (
+    <section
+      className="transaction-status"
+      data-phase={state.phase}
+      role={failed ? "alert" : "status"}
+      aria-label="Transaction progress"
+      aria-atomic="true"
+    >
+      <ol className="transaction-steps">
+        <AnimatePresence initial={false}>
+          {state.completedSteps?.map((step) => (
+            <motion.li
+              layout="position"
+              key={step.hash}
+              data-state="done"
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto" }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={layoutTransition}
+            >
+              <StatusIcon state="done" />
+              <span className="transaction-step-name">{step.label}</span>
+              <span className="transaction-step-meta">
+                <code title={step.hash}>{short(step.hash)}</code>
+                <strong>Completed</strong>
+              </span>
+            </motion.li>
+          ))}
+        </AnimatePresence>
+        <motion.li
+          layout="position"
+          transition={layoutTransition}
+          data-state={status}
+          title={state.detail}
+        >
+          <StatusIcon state={status} />
+          <span className="transaction-step-name">
+            <MorphingText
+              text={state.stepLabel ?? current.title}
+              shimmer={status === "active"}
+            />
+          </span>
+          <span className="transaction-step-meta">
+            {state.hash ? (
+              <code title={state.hash}>{short(state.hash)}</code>
+            ) : null}
+            <strong>
+              <MorphingText
+                text={current.label}
+                shimmer={status === "active"}
+              />
+            </strong>
+          </span>
+        </motion.li>
+      </ol>
+      <AnimatePresence initial={false}>
+        {failed || warning ? (
+          <motion.div
+            key="detail"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={layoutTransition}
+            className="transaction-detail"
+            data-tone={failed ? "error" : "warning"}
+          >
+            {state.detail}
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
+      {!failed && !warning ? <p className="sr-only">{state.detail}</p> : null}
+    </section>
+  );
+}
+
+export type TransactionSummaryItem = {
+  label: string;
+  value: string;
+  valueClassName?: string;
+};
+
+export function TransactionDialog({
+  open,
+  title,
+  state,
+  busy,
+  summary,
+  hero,
+  warning,
+  onClose,
+  onCloseComplete,
+  onConfirm,
+  onDone,
+  doneLabel,
+}: {
+  open: boolean;
+  title: string;
+  state: TransactionState;
+  busy: boolean;
+  summary: TransactionSummaryItem[];
+  hero?: { label: string; amount: string; symbol: string };
+  warning?: string;
+  onClose: () => void;
+  onCloseComplete?: () => void;
+  onConfirm: () => void;
+  onDone: () => void;
+  doneLabel: string;
+}) {
+  const reducedMotion = useReducedMotion();
+  const transition = {
+    duration: reducedMotion ? 0 : 0.25,
+    ease: "easeOut" as const,
+  };
+  const phase = state.phase;
+  const review = phase === "review";
+  const retry = phase === "failed" || phase === "rejected";
+  const done = phase === "success" || phase === "unknown";
+  return (
+    <ConfirmationDialog
+      open={open}
+      title={title}
+      description="Verify the details before submitting this action."
+      busy={busy}
+      done={done}
+      actionDisabled={!review && !retry}
+      confirmLabel={retry ? "Review again" : "Confirm"}
+      onConfirm={onConfirm}
+      onClose={onClose}
+      onCloseComplete={onCloseComplete}
+      successAction={{ label: doneLabel, onClick: onDone }}
+      status={review ? undefined : <TransactionStatus state={state} />}
+    >
+      {hero ? (
+        <div className="review-hero">
+          <span>{hero.label}</span>
+          <div className="review-amount">
+            <Token symbol={hero.symbol} size="lg" />
+            <strong>
+              <MorphingText text={`${hero.amount} ${hero.symbol}`} />
+            </strong>
+          </div>
+        </div>
+      ) : null}
+      <motion.div
+        layout="position"
+        transition={transition}
+        className="review-summary"
+        data-state={phase}
+      >
+        <dl className="ticket-summary">
+          {summary.map(({ label, value, valueClassName }) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              <dd className={valueClassName}>{value}</dd>
+            </div>
+          ))}
+        </dl>
+        <AnimatePresence initial={false} mode="wait">
+          {review && warning ? (
+            <motion.div
+              key="warning"
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: "auto", opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={transition}
+            >
+              <InlineNotice>{warning}</InlineNotice>
+            </motion.div>
+          ) : null}
+          {retry ? (
+            <motion.p
+              key="retry"
+              className="review-retry-hint"
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: "auto", opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={transition}
+            >
+              Review the details before submitting again.
+            </motion.p>
+          ) : null}
+        </AnimatePresence>
+      </motion.div>
+    </ConfirmationDialog>
+  );
+}

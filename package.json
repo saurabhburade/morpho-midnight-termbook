@@ -7,12 +7,14 @@
     "node": "26.13.0"
   },
   "scripts": {
-    "build": "forge build --root contracts && node scripts/generate-abi.mjs --check && tsc -p tsconfig.build.json",
+    "dev:web": "pnpm --filter @midnight/web dev",
+    "build:web": "pnpm --filter @midnight/web build",
+    "build": "forge build --root contracts && node scripts/generate-abi.mjs --check && tsc -p tsconfig.build.json && pnpm build:web",
     "generate:abi": "forge build --root contracts && node scripts/generate-abi.mjs",
     "lint": "biome lint . && (cd contracts && FOUNDRY_CACHE_PATH=../.data/lint-cache forge lint --out ../.data/lint-out src test)",
     "format": "biome format --write . && forge fmt --root contracts contracts/src contracts/test",
     "format:check": "biome format . && forge fmt --root contracts --check contracts/src contracts/test",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && pnpm --filter @midnight/web typecheck",
     "test": "vitest run && pnpm indexer:check && forge test --root contracts --no-match-contract '.*Fork.*'",
     "test:fork": "node --env-file-if-exists=.env scripts/run-fork.mjs test",
     "coverage": "cd contracts && FOUNDRY_CACHE_PATH=../.data/coverage-cache forge coverage --out ../.data/coverage-out --ir-minimum --no-match-contract '.*Fork.*'",
