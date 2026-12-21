@@ -19,16 +19,16 @@ The bid expired six hours after signing. The second borrower filled it in hour f
 | Bid, borrower 1 |          1796887627 |         1804663627 |             40,390,850,140 |          40,000 |               60,000 |
 | Bid, borrower 2 |          1796905625 |         1804681625 |             35,341,993,873 |          35,000 |               25,000 |
 
-Both bid fills shared group `0xe1d4e77358999b49f27b98b41202ddeed1e007ce44982f4e60793973a14f90ac`. The residual 25,000 USDC remained in the budget and became unfillable after expiry.
+Both bid fills shared group `0x649124c0261452373d6a47adadeccb2aaa372958a545df02683d9994e825ade7`. The residual 25,000 USDC remained in the budget and became unfillable after expiry.
 
 | Operation                 | Maturity market                                                      | Transaction hash                                                     |
 | ------------------------- | -------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| Borrow ask                | `0x481bc5528061ef1fe7c388a131dc9aa0b26466a5bf020c15f0dda0f3b4f6a750` | `0x42ff5504b00c32f08e49940c4a2bfa72475302b2777b3ea3669170d093f57feb` |
-| First bid fill            | `0x7c6b1c606df8dc01fc2cba0cebd9fb95d1fee44aa2fa51ec0f50c2a908e2d0fe` | `0x9b77bac456c03e7828b7dd2b08b62362ab2699eeb1046837721aef4228714c31` |
-| Second bid fill           | `0x5aa103ce6ca0528670b1cc4878a43a5c22974096c0bb8dc46cff51f6a5ab3759` | `0xcc9eef731ad30ce4a5f5ce2eee27e97c5b551e4fb5916ace4331e05916659ae0` |
-| Repay                     | `0x7c6b1c606df8dc01fc2cba0cebd9fb95d1fee44aa2fa51ec0f50c2a908e2d0fe` | `0x2003d731ce3042b075e8ae620890bbb29cf6a32f8a1e47641e1f90b9379bebdd` |
-| Redeem                    | `0x7c6b1c606df8dc01fc2cba0cebd9fb95d1fee44aa2fa51ec0f50c2a908e2d0fe` | `0xf45385e8f42d4507945d2d635a4a1e543fe0f64377111d776b5b6ec6744ba2e6` |
-| Post-maturity liquidation | `0x5aa103ce6ca0528670b1cc4878a43a5c22974096c0bb8dc46cff51f6a5ab3759` | `0xc9f927ade68c49090f4a084ca97e6cd339290c0b43b5823e4c644d60311a7471` |
+| Borrow ask                | `0x481bc5528061ef1fe7c388a131dc9aa0b26466a5bf020c15f0dda0f3b4f6a750` | `0xd81e7bb90bb424944f254311baa7c1e09ff33a4cd96b1a520f63ce4cfe4efcb1` |
+| First bid fill            | `0x7c6b1c606df8dc01fc2cba0cebd9fb95d1fee44aa2fa51ec0f50c2a908e2d0fe` | `0x4bca82812f477420ef35e1bf4a40878af7a924b3ba08179b518639d5c8541934` |
+| Second bid fill           | `0x5aa103ce6ca0528670b1cc4878a43a5c22974096c0bb8dc46cff51f6a5ab3759` | `0x94885859dbd2bb7a6dbb768ecb08808ae75c579588fb519d45745f3bbc9a6695` |
+| Repay                     | `0x7c6b1c606df8dc01fc2cba0cebd9fb95d1fee44aa2fa51ec0f50c2a908e2d0fe` | `0x3e0555008ce7367b9e33eda5bda60698ec2283f7a09a3457df66eca882d1d336` |
+| Redeem                    | `0x7c6b1c606df8dc01fc2cba0cebd9fb95d1fee44aa2fa51ec0f50c2a908e2d0fe` | `0x3c6ccfe466238d9fa63ce589bc7bb79b4ca63231cd0bdb8defe155e9c0a0f0b0` |
+| Post-maturity liquidation | `0x5aa103ce6ca0528670b1cc4878a43a5c22974096c0bb8dc46cff51f6a5ab3759` | `0xccadec1f91f68c1a1aed9146c427493a0ea038a9560ada83afa60237c811923a` |
 
 The first borrower repaid 40,390.85014 USDC at maturity. The lender redeemed that amount and the borrower withdrew the posted WETH. The second borrower remained healthy and unpaid at its later maturity. The simulation was rejected at the boundary and succeeded one second after. The submitted liquidation repaid 35,341.993873 USDC and seized 23.833408897613176911 WETH. The first market’s position and liquidity stayed unchanged during the second market’s liquidation.
 
@@ -38,7 +38,11 @@ Both transactions landed in block 26598350 and competed for a fresh 4,000 USDC c
 
 | Receipt  | Transaction hash                                                     |
 | -------- | -------------------------------------------------------------------- |
-| success  | `0xc75aa250c9c1ce181c687f5a0fee8191b64e2e07423ef0b10289adacc41ed442` |
-| reverted | `0x5e89c2447fbd5b69c14a79eb2fc396bafdaaf75c5604dd26c9e6f94c92942b64` |
+| success  | `0x9edd6c34dc8d682b4f991ef7f135f6589496abe9d4b1f3ef4fe57fbee6c2d3f4` |
+| reverted | `0xe64cb5f78bb4acef474a24e15ca5b9e2e41676ca79a98c5486339ceb6a900e2e` |
 
 The book returned one fill, zero remaining assets and an exhausted quote. The reverted transaction emitted no logs.
+
+## Blue-funded bid
+
+The lender supplied 5,000 USDC to the callback's Morpho Blue position. After a one-day advance, withdrawable funding rose from 4,999.999999 USDC to 5,002.089548 USDC. The fill withdrew 1,980.646600 USDC and opened 2,000 fixed-rate credit and debt units. Immediately after the fill, 3,021.442973 USDC was still available from Blue. The lender cancelled the remaining quote and withdrew the remaining supply shares.

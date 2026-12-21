@@ -8,6 +8,8 @@ flowchart LR
     T -->|choose quote and send bounded fill| P[TermProduct]
     P -->|touch market, supply collateral, take| C
     C -->|ratify exact offer during fill| P
+    C -->|fund Blue-backed lend bid| F[Official BlueBuyCallback]
+    F -->|withdraw exact fill amount| L[Morpho Blue]
     C --> D[Credit, debt, collateral and liquidity by market]
     M -->|cancel native group| C
     T -->|repay, withdraw, redeem or liquidate| C
@@ -17,13 +19,13 @@ The service stores and distributes signed payloads. A caller selects and submits
 
 ## Market and tenor policy
 
-The canonical fixture is the ordered `toMarket` result for template ID `0x7697dbcf69e272e6ee7a2f5d9d6e3984b3c6ad13c71a3bed9ac51dfd06bb20ba`. The product constructor checks the native ID of the returned market, the core address, the canonical domain, and the ordered USDC/WETH assets. Every other risk parameter is captured by the template commitment and installed as immutable configuration. On every fill, the product computes `maturity = block.timestamp + tenor`. The only additional field rebound on a local fork is `Market.chainId`. A block timestamp and a tenor identify one market for this configuration. Same-timestamp fills aggregate in that native market. The `Filled` event attributes individual fills.
+Each product connects to one Midnight core and an existing native market template. The constructor checks the template ID and the chosen wrapped collateral. Midnight stores the canonical market under an ID that commits to the chain and every field. The product reads that canonical data and sets the maturity to `block.timestamp + tenor`. A local fork also rebinds `Market.chainId` to its signing chain. Same-timestamp fills aggregate in that native market. The `Filled` event attributes individual fills. [Network specifications](networks.md)
 
 The launch allowlist is 30, 90, and 180 times 86,400 seconds. The deployment constructor installs the policy once. To add a tenor, deploy a new product with the new list. Users authorize it separately and sign quotes for its new EIP-712 domain. Outstanding positions settle directly on Midnight.
 
 ## Signed quote
 
-The domain is `Morpho Midnight Term Product`, version `1`, with the connected chain ID and the TermProduct address. OpenZeppelin ECDSA verifies 65-byte EOA signatures and rejects malformed signatures and high-s malleability. Version 1 supports EOA signing. ERC-1271 support is outside this version.
+The domain is `Morpho Midnight Term Product`, version `2`, with the connected chain ID and the TermProduct address. OpenZeppelin ECDSA verifies 65-byte EOA signatures and rejects malformed signatures and high-s malleability. The supported signers are EOAs.
 
 | Field                | ABI type | Meaning                                                            |
 | -------------------- | -------- | ------------------------------------------------------------------ |
@@ -39,10 +41,18 @@ The domain is `Morpho Midnight Term Product`, version `1`, with the connected ch
 | `salt`               | bytes32  | Maker-chosen quote identity input                                  |
 | `wethPerUnitWad`     | uint128  | WETH wei per debt unit scaled by 10¹⁸                              |
 | `maxWeth`            | uint128  | Total WETH wei this ask can post across fills                      |
+| `blueMarketId`       | bytes32  | Blue funding market for lend bids. Zero selects wallet funding.    |
+| `revolving`          | bool     | Allow a wallet-funded lender to restore redeemed principal         |
+
+The new quote type requires a new product deployment and fresh signatures. Use a separate book directory for the updated deployment.
 
 The group is `keccak256(abi.encode(keccak256("TermProduct.MidnightGroup.v1"), quoteDigest))`. An identical signed payload has the same group. Changing a signed term or salt opens an independent budget. Cancellation sets the native group consumption to `2^128 - 1`. The product reserves that value by capping normal quote budgets at `2^128 - 2`. It uses `maxUnits = 0` and derives remaining assets from `Midnight.consumed`. Cancellation and expiry close future fills. Settlement and collateral obligations from prior fills continue through their own markets.
 
 ## Pricing and collateral
+
+For a revolving wallet bid, the group limit is the signed cap plus cumulative restored principal, bounded by the native cancellation sentinel minus one. Consumption remains cumulative. Use `quoteStatus.remaining` for the budget and apply wallet balance and allowance limits separately. A quote can stay open longer than its tenor.
+
+Only the maker can call `redeemAndReplenish(quote, marketId, units)`. Midnight pools credit by lender and market, so the maker selects which quote to credit. The product tracks units and principal per digest and market. A withdrawal restores the floor of remaining principal times redeemed units divided by remaining units. The last redemption recovers the rounding remainder. Interest stays in the wallet. A failed withdrawal rolls back all changes. Direct withdrawals through Midnight bypass this accounting and never restore capacity. After expiry or cancellation use native withdrawal.
 
 Debt and credit units use the raw loan-token scale. Settlement uses the deployed TickLib’s integer prices in WAD precision, tenor-dependent native settlement fee, and native side-specific rounding. A bid floors both transfers, using the tick price for the buyer and tick price minus fee for the seller. An ask ceilings both transfers, using tick price plus fee for the buyer and tick price for the seller. Bid caps measure what the maker pays and ask caps measure what the maker receives. The native core pulls the difference into its settlement fee balance. Zero settlement reverts. A budget or funding remainder that cannot produce positive assets at the live fee and grid is shown as dust.
 
@@ -56,7 +66,8 @@ Midnight authorization is broad at the core. Review the specific TermProduct add
 
 | Actor                                            | Midnight authorization                             | Token allowance                    | Native position                 |
 | ------------------------------------------------ | -------------------------------------------------- | ---------------------------------- | ------------------------------- |
-| Bid lender                                       | TermProduct ratifier                               | USDC to Midnight                   | Credit                          |
+| Wallet-funded bid lender                         | TermProduct ratifier                               | USDC to Midnight                   | Credit                          |
+| Blue-funded bid lender                           | TermProduct ratifier                               | Loan token to Blue for supply      | Blue supply and Midnight credit |
 | Bid borrower                                     | TermProduct as take caller and collateral supplier | Selected collateral to TermProduct | Debt and collateral             |
 | Ask borrower                                     | TermProduct ratifier and collateral supplier       | WETH to TermProduct                | Debt and collateral             |
 | Ask lender                                       | TermProduct as take caller                         | USDC to TermProduct                | Credit                          |
@@ -103,6 +114,12 @@ sequenceDiagram
     M-->>L: Credit units
     P-->>L: Filled event and settled amounts
 ```
+
+### Blue-funded bid
+
+The deployment fixes the official chain-specific callback factory. The signed maker and salt identify the registered callback, and the signed `blueMarketId` binds the canonical Blue parameters. The product reconstructs and ratifies both callback fields. It verifies that the Blue loan token matches the Midnight template. During the same fill transaction, Midnight invokes the callback and the callback withdraws the exact buyer assets from its Blue supply position. The borrower receives the proceeds and the lender receives Midnight credit. The product verifies the unchanged lender wallet balance and reconciles the core’s, borrower’s and product’s loan-token deltas.
+
+The book reads the official callback’s `buyerAssetsBound` at the quote snapshot and applies the remaining maker cap. The callback bound includes accrued Blue interest and limits withdrawals to available liquidity. Open quotes retain separate budgets even when they share one funding position. [Morpho callback documentation](https://docs.morpho.org/developers/midnight/concepts/callbacks/)
 
 ### Maturity settlement
 

@@ -13,24 +13,31 @@ pnpm gas:receipt:check
 
 ## Whole-transaction receipts
 
+The measurements use the EIP-712 version 2 product with wallet and Blue bid funding on the pinned Ethereum fork. They set the CI baseline with a 3% tolerance.
+
 The table uses mined receipt `gasUsed`, including transaction intrinsic gas and refunds. Calldata bytes are the byte length of the transaction input. The deployment input includes constructor arguments. Setup authorizations and approvals are separate transactions. Signed quote creation and HTTP publication each use zero onchain gas.
 
-| Operation                             |  Gas used | Input bytes |
-| ------------------------------------- | --------: | ----------: |
-| Deployment                            | 4,229,712 |      22,257 |
-| Product authorization, representative |    47,730 |         100 |
-| USDC approval to core                 |    55,558 |          68 |
-| WETH approval to product              |    46,064 |          68 |
-| USDC approval to product              |    55,570 |          68 |
-| Ask, first partial and new maturity   |   692,233 |         708 |
-| Bid, first partial and new maturity   |   622,807 |         708 |
-| Bid, later partial and new maturity   |   622,807 |         708 |
-| Cancel native group                   |    31,416 |         100 |
-| Repay at maturity                     |    92,171 |         740 |
-| Redeem credit                         |    77,639 |         676 |
-| Withdraw collateral                   |    54,634 |         708 |
-| Post-maturity liquidation             |   165,395 |         868 |
-| Reverted price-bound fill             |   267,436 |         708 |
+| Operation                                  |  Gas used | Input bytes |
+| ------------------------------------------ | --------: | ----------: |
+| Deployment                                 | 4,151,202 |      21,824 |
+| Product authorization, representative      |    47,730 |         100 |
+| USDC approval to core                      |    55,558 |          68 |
+| WETH approval to product                   |    46,064 |          68 |
+| USDC approval to product                   |    55,570 |          68 |
+| Ask, first partial and new maturity        |   710,039 |         740 |
+| Wallet bid, first partial and new maturity |   640,613 |         740 |
+| Wallet bid, later partial and new maturity |   640,613 |         740 |
+| Blue supply                                |   116,867 |         324 |
+| Blue bid, first partial and new maturity   |   740,496 |         740 |
+| Cancel native group                        |    31,428 |         100 |
+| Withdraw remaining Blue supply             |    96,927 |         292 |
+| Repay at maturity                          |    92,171 |         740 |
+| Redeem credit                              |    77,639 |         676 |
+| Withdraw collateral                        |    54,634 |         708 |
+| Post-maturity liquidation                  |   165,395 |         868 |
+| Reverted price-bound fill                  |   278,553 |         740 |
+
+The Blue-funded replay separately measures a 2,000-unit partial bid fill at 740,496 gas. The supply measurement excludes callback creation and token approval.
 
 ## Native comparison
 
@@ -38,10 +45,10 @@ Each row starts from the same Anvil snapshot, uses the same planned execution ti
 
 | Scenario                            | Product fill | Native supply | Native take | Native total | Product gas above native | Input bytes (product / supply / take) |
 | ----------------------------------- | -----------: | ------------: | ----------: | -----------: | -----------------------: | ------------------------------------: |
-| Bid first maturity full             |      627,571 |       317,120 |     254,142 |      571,262 |                   56,309 |                      708 / 676 / 1476 |
-| Bid preinitialized maturity partial |      436,701 |       126,261 |     254,154 |      380,415 |                   56,286 |                      708 / 676 / 1476 |
-| Ask first maturity full             |      675,109 |       317,120 |     254,328 |      571,448 |                  103,661 |                      708 / 676 / 1476 |
-| Ask preinitialized maturity partial |      484,239 |       126,261 |     254,340 |      380,601 |                  103,638 |                      708 / 676 / 1476 |
+| bid first maturity full             |      645,341 |       317,120 |     254,142 |      571,262 |                   74,079 |                      740 / 676 / 1476 |
+| bid preinitialized maturity partial |      454,483 |       126,261 |     254,154 |      380,415 |                   74,068 |                      740 / 676 / 1476 |
+| ask first maturity full             |      692,915 |       317,120 |     254,328 |      571,448 |                  121,467 |                      740 / 676 / 1476 |
+| ask preinitialized maturity partial |      502,045 |       126,261 |     254,340 |      380,601 |                  121,444 |                      740 / 676 / 1476 |
 
 The full receipt baseline records each setup, settlement, comparison and revert. Native ratifier provenance comes from the verified Ethereum deployment. [Receipt baseline](../fixtures/receipt-gas.json) · [SetterRatifier verified source](https://sourcify.dev/server/v2/contract/1/0xb72c416382c8A6399D0765CebfB032F040B00B3c?fields=abi,sources)
 

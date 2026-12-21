@@ -38,3 +38,21 @@ pnpm cli liquidate --market "$MARKET_ID" --user "$BORROWER" --units "$UNITS" --p
 For borrow asks omit `--collateral` and use the lender’s maximum USDC spend as `--limit`. Enter `--cap` in display USDC. Transaction units, asset bounds, token approvals and collateral are raw integer values. Use `--out` on `sign` to save a quote and `publish --file` to submit it later. Cancel an old quote before replacing it if its budget should close.
 
 The HTTP API provides `POST /quotes`, `GET /quotes/:digest`, and `GET /book?tenor=<seconds>&template=<bytes32>`. Big integers use decimal strings. The filesystem store installs each digest atomically and survives restart. The service obtains current quote status and indexes the product’s fill events from the deployment block on read. Book snapshots include block number, timestamp and stale status. They are for discovery and may age before a submitted transaction is included.
+
+## Blue-funded lend bids
+
+Choose an existing Morpho Blue market on the selected chain with the same loan token as the Midnight template. The Ethereum fixture lists the USDC market used by the demo as `demoBlueMarket`. Use the same maker wallet for supply, signing, cancellation and withdrawal.
+
+```sh
+pnpm cli authorize
+pnpm cli blue-supply --blue-market "$BLUE_MARKET_ID" --amount 5000000000
+# Set BLUE_SALT to the salt printed by blue-supply.
+pnpm cli sign lend --tenor 90 --cap 5000 --expires-in 21600 --tick 4300 \
+  --blue-market "$BLUE_MARKET_ID" --salt "$BLUE_SALT" --publish
+pnpm cli cancel --id "$QUOTE_ID"
+pnpm cli blue-withdraw --blue-market "$BLUE_MARKET_ID" --salt "$BLUE_SALT" --amount all
+```
+
+`blue-supply` registers the maker’s callback with the official factory if needed, approves Blue and supplies assets on behalf of the callback. It generates a unique salt unless one is supplied. Reusing a salt lets bids draw from the same position when they also use the same Blue market. Cancel any still-active bids sharing that funding before withdrawing if you intend to stop their fills. Withdrawal accepts raw assets or `all` shares and depends on Blue market liquidity. Quote cancellation or expiry leaves the Blue position in place.
+
+Omit `--blue-market` to sign a wallet-funded bid. Wallet and Blue bids appear in the same book with their funding source and estimated capacity. Quote distribution uses this project’s book and `TermProduct` ratifier. Settlement uses Midnight’s deployed core and callback.
