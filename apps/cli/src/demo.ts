@@ -757,6 +757,92 @@ try {
     } finally {
       await test.setAutomine(true);
     }
+
+    const blueMarket = fixture.demoBlueMarket;
+    const supplied = await cli(maker, [
+      "blue-supply",
+      "--blue-market",
+      blueMarket,
+      "--amount",
+      5_000n * dollar,
+      "--salt",
+      `0x${"b1".repeat(32)}`,
+    ]);
+    const blueBid = await cli(maker, [
+      "sign",
+      "lend",
+      "--tenor",
+      90,
+      "--cap",
+      5_000,
+      "--tick",
+      tick,
+      "--expires-in",
+      3 * 86400,
+      "--blue-market",
+      blueMarket,
+      "--salt",
+      supplied.salt,
+      "--publish",
+    ]);
+    assert.equal(blueBid.fundingCallback, supplied.callback);
+    const blueQuotePath = ["quote", "--id", blueBid.id];
+    const blueBefore = await cli(null, blueQuotePath);
+    assert.equal(blueBefore.state.status, "active");
+    assert.equal(blueBefore.state.fundingSource, "blue");
+    const blueBlock = await client.getBlock();
+    await at(blueBlock.timestamp + DAY);
+    await test.mine({ blocks: 1 });
+    const earning = await cli(null, blueQuotePath);
+    assert(BigInt(earning.state.funding) > BigInt(blueBefore.state.funding));
+    const blueFill = await cli(borrower1, [
+      "fill",
+      "--id",
+      blueBid.id,
+      "--units",
+      2_000n * dollar,
+      "--limit",
+      1,
+      "--collateral",
+      4n * ether,
+    ]);
+    assert.equal(
+      blueFill.balanceDeltas.find(
+        ({ actor }: { actor: string }) => actor === maker.address,
+      ).usdc,
+      "0",
+    );
+    assert.equal(blueFill.positions[0].rawCredit, blueFill.event.units);
+    assert.equal(blueFill.positions[1].debt, blueFill.event.units);
+    const blueAfter = await cli(null, blueQuotePath);
+    assert.equal(blueAfter.state.status, "partially filled");
+    assert(BigInt(blueAfter.state.funding) > 0n);
+    assert.equal(blueAfter.state.fundingCallback, supplied.callback);
+    const blueCancel = await cli(maker, ["cancel", "--id", blueBid.id]);
+    assert.equal((await cli(null, blueQuotePath)).state.status, "cancelled");
+    const blueWithdraw = await cli(maker, [
+      "blue-withdraw",
+      "--blue-market",
+      blueMarket,
+      "--salt",
+      supplied.salt,
+      "--amount",
+      "all",
+    ]);
+    assert.equal((await cli(null, blueQuotePath)).state.funding, "0");
+    measured("Blue supply", supplied);
+    measured("Blue funded bid fill", blueFill);
+    measured("Blue bid cancellation", blueCancel);
+    measured("Blue funding withdrawal", blueWithdraw);
+    log("blueFundedBid", {
+      callback: supplied.callback,
+      before: blueBefore.state,
+      accrued: earning.state,
+      fill: blueFill,
+      remaining: blueAfter.state,
+      withdrawal: blueWithdraw,
+    });
+
     log("gasUsed", gas);
     await writeFile(join(outputDir, "replay.json"), `${json(summary, 2)}\n`);
     console.log(

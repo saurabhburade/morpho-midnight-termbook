@@ -1,16 +1,16 @@
 {
-  "ask-first-partial": "725422",
-  "ask-full-preinitialized": "528040",
-  "ask-later-partial-new-maturity": "593922",
-  "bid-first-partial": "638168",
-  "bid-full-preinitialized": "440786",
-  "bid-later-partial-new-maturity": "544268",
+  "ask-first-partial": "743100",
+  "ask-full-preinitialized": "541218",
+  "ask-later-partial-new-maturity": "607100",
+  "bid-first-partial": "655822",
+  "bid-full-preinitialized": "453940",
+  "bid-later-partial-new-maturity": "557422",
   "cancel": "26264",
   "collateral-withdraw": "14206",
-  "deployment": "3888732",
+  "deployment": "3809365",
   "health-liquidation": "67941",
   "post-maturity-liquidation": "72727",
   "redeem": "24075",
   "repay": "44167",
-  "reverted-fill": "242902"
+  "reverted-fill": "253954"
 }
