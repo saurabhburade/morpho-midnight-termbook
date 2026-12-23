@@ -309,3 +309,37 @@ test("entity ids normalize case consistently", () => {
     quoteId(product, hash("a")),
   );
 });
+
+test("borrow-ask execution indexes block opening time and maturity for maker borrower and taker lender", async () => {
+  const indexer = createTestIndexer();
+  const maturity = BigInt(timestamp) + tenor + 100n;
+  await indexer.process({
+    chains: { 31337: { simulate: [filled({ buy: false, maturity })] } },
+  });
+  const later = {
+    ...filled({ buy: false, maturity, digest: hash("a") }),
+    block: { number: 11, timestamp: timestamp + 60, hash: hash("7") },
+    transaction: { hash: hash("8") },
+  };
+  await indexer.process({ chains: { 31337: { simulate: [later] } } });
+  expect(
+    await indexer.WalletMarket.getOrThrow(
+      walletMarketId(product, nativeMarket, maker),
+    ),
+  ).toMatchObject({
+    borrowedUnits: 2000000n,
+    firstFillTimestamp: BigInt(timestamp),
+    lastFillTimestamp: BigInt(timestamp + 60),
+    maturity,
+  });
+  expect(
+    await indexer.WalletMarket.getOrThrow(
+      walletMarketId(product, nativeMarket, taker),
+    ),
+  ).toMatchObject({
+    lentUnits: 2000000n,
+    firstFillTimestamp: BigInt(timestamp),
+    lastFillTimestamp: BigInt(timestamp + 60),
+    maturity,
+  });
+});

@@ -36,6 +36,7 @@ test("idempotent concurrent publication survives a store restart", async () => {
       wethPerUnitWad: 0n,
       maxWeth: 0n,
       revolving: false,
+      lockCollateral: false,
       blueMarketId: NO_BLUE_MARKET,
     };
     const signature = await wallet.signTypedData(

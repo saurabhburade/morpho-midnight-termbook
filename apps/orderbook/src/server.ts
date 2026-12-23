@@ -1,3 +1,4 @@
+import { startExpiryCleanup } from "./expiry-cleanup.ts";
 import {
   createServer,
   type IncomingMessage,
@@ -19,8 +20,15 @@ import {
 import { configuredProfiles } from "../../deployment-config.ts";
 import { createMatcher, type Relay } from "./matching.ts";
 import { Book } from "./book.ts";
+import { walletReservations } from "./wallet-reservations.ts";
+import { blueReservations } from "./blue-reservations.ts";
 import { QuoteStore } from "./store.ts";
 import { productHistory } from "./history.ts";
+import {
+  morphoGraphqlCache,
+  type MorphoGraphqlCache,
+} from "./morpho-graphql.ts";
+import { serveMorphoGraphql } from "./morpho-graphql-http.ts";
 
 async function body(request: IncomingMessage) {
   const chunks: Buffer[] = [];
@@ -44,13 +52,21 @@ function send(response: ServerResponse, status: number, payload: unknown) {
 export function createBookServer(
   input: Book | ReadonlyMap<string, Book>,
   relay?: Relay,
+  graphql: MorphoGraphqlCache = morphoGraphqlCache,
 ) {
+  const cleanupInterval = Number(process.env.BOOK_CLEANUP_INTERVAL_MS ?? 60000);
+  if (!Number.isSafeInteger(cleanupInterval) || cleanupInterval < 1)
+    throw new RangeError("Invalid quote cleanup interval");
   const match = relay ? createMatcher(relay) : undefined;
   const books: ReadonlyMap<string, Book> =
     input instanceof Book ? new Map([["default", input]]) : input;
-  return createServer(async (request, response) => {
+  const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://localhost");
     try {
+      if (request.method === "POST" && url.pathname === "/morpho/graphql") {
+        await serveMorphoGraphql(request, response, graphql);
+        return;
+      }
       if (request.method === "GET" && url.pathname === "/deployments") {
         send(
           response,
@@ -87,28 +103,56 @@ export function createBookServer(
         throw new RangeError("Choose a deployment from GET /deployments");
       if (request.method === "GET" && url.pathname === "/reserved") {
         const wallet = address(url.searchParams.get("wallet"));
-        const buy = url.searchParams.get("side") === "bid";
-        const related = buy
-          ? [...books.values()].filter(
-              (other) =>
-                other.deployment.chainId === book.deployment.chainId &&
-                other.deployment.core === book.deployment.core &&
-                other.deployment.market.loanToken ===
-                  book.deployment.market.loanToken,
-            )
-          : [book];
-        const amounts = await Promise.all(
-          related.map((item) => item.reserved(wallet, buy)),
+        const side = url.searchParams.get("side");
+        if (side !== "bid" && side !== "ask")
+          throw new RangeError("Expected side bid or ask");
+        const buy = side === "bid";
+        const funding = url.searchParams.get("funding") ?? "wallet";
+        if (funding !== "wallet" && funding !== "blue")
+          throw new RangeError("Expected funding wallet or blue");
+        if (funding === "blue") {
+          if (!buy) throw new RangeError("Blue funding requires a bid");
+          const market = fixedHex(url.searchParams.get("blueMarket"), 32);
+          const salt = url.searchParams.get("salt");
+          const tenor = url.searchParams.get("tenor");
+          send(
+            response,
+            200,
+            await blueReservations(
+              book,
+              [...books.values()],
+              wallet,
+              market,
+              salt === null ? undefined : fixedHex(salt, 32),
+              tenor === null ? undefined : Number(uint(tenor, 32)),
+            ),
+          );
+          return;
+        }
+        send(
+          response,
+          200,
+          await walletReservations(book, [...books.values()], wallet, buy),
         );
-        send(response, 200, {
-          reserved: amounts.reduce((sum, value) => sum + value, 0n),
-        });
+        return;
+      }
+      if (request.method === "GET" && url.pathname === "/fill-review") {
+        send(
+          response,
+          200,
+          await book.reviewFill(
+            fixedHex(url.searchParams.get("id"), 32),
+            address(url.searchParams.get("taker")),
+            uint(url.searchParams.get("units"), 128),
+            uint(url.searchParams.get("assets"), 128),
+          ),
+        );
         return;
       }
       if (request.method === "POST" && url.pathname === "/quotes") {
         try {
           const signed = parseSignedQuote(await body(request));
-          const result = await book.publish(signed);
+          const result = await book.publish(signed, [...books.values()]);
           // A failed match never rolls back publication or invites a duplicate signature.
           const matching =
             match && result.created
@@ -175,6 +219,17 @@ export function createBookServer(
       }
     }
   });
+  let stopCleanup: (() => Promise<void>) | undefined;
+  server.on("listening", () => {
+    stopCleanup = startExpiryCleanup(
+      () => [...books.values()],
+      cleanupInterval,
+    );
+  });
+  server.on("close", () => {
+    void stopCleanup?.();
+  });
+  return server;
 }
 
 if (
@@ -219,7 +274,10 @@ if (
       ),
     );
   }
-  createBookServer(books).listen(
+  const server = createBookServer(books);
+  for (const signal of ["SIGINT", "SIGTERM"] as const)
+    process.once(signal, () => server.close());
+  server.listen(
     Number(process.env.BOOK_PORT ?? 8080),
     process.env.BOOK_HOST ?? "127.0.0.1",
     () =>

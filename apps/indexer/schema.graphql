@@ -64,6 +64,7 @@ type WalletMarket {
   borrowedUnits: BigInt!
   lentAssets: BigInt!
   borrowedAssets: BigInt!
+  "First observed position opening from the fill block timestamp; retained across fills and replay."
   firstFillTimestamp: BigInt!
   lastFillTimestamp: BigInt! @index
   lastBlockNumber: BigInt!

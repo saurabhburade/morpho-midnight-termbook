@@ -1,4 +1,11 @@
-import { type Address, type Hex, type PublicClient, parseAbiItem } from "viem";
+import { indexedPositionOpenings } from "./position-metadata.ts";
+import {
+  type Address,
+  type Hex,
+  type PublicClient,
+  parseAbiItem,
+  zeroAddress,
+} from "viem";
 import {
   type Deployment,
   NO_BLUE_MARKET,
@@ -21,6 +28,12 @@ import {
   unitsForCap,
 } from "../../../packages/sdk/src/index.ts";
 import type { QuoteStore } from "./store.ts";
+import { blueReservations, withBlueFundingLock } from "./blue-reservations.ts";
+
+import {
+  walletReservations,
+  withWalletFundingLock,
+} from "./wallet-reservations.ts";
 
 type Snapshot = { blockNumber: bigint; timestamp: bigint; stale: boolean };
 export type BookStatus =
@@ -88,42 +101,135 @@ export class Book {
     };
   }
 
-  async publish(signed: SignedQuote) {
-    const { chainId } = this.deployment;
-    const product = productConfig(this.product);
-    const id = await this.client.readContract({
-      ...product,
-      functionName: "validateQuote",
-      args: [signed.quote, signed.signature],
-    });
-    if (id !== digestQuote(chainId, this.product, signed.quote))
-      throw new Error("Quote domain mismatch");
-    if (signed.quote.blueMarketId !== NO_BLUE_MARKET) {
-      await this.client.readContract({
+  async publish(signed: SignedQuote, books: readonly Book[] = [this]) {
+    const publish = async () => {
+      const { chainId } = this.deployment;
+      const product = productConfig(this.product);
+      let snapshot = await this.snapshot();
+      const id = await this.client.readContract({
         ...product,
-        functionName: "blueBidCapacity",
-        args: [signed.quote, signed.quote.start],
-      });
-    }
-    const snapshot = await this.snapshot();
-    return {
-      id,
-      created: await this.store.put(id, signed, {
-        receivedAt: BigInt(Math.floor(Date.now() / 1000)),
+        functionName: "validateQuote",
+        args: [signed.quote, signed.signature],
         blockNumber: snapshot.blockNumber,
-        timestamp: snapshot.timestamp,
-      }),
+      });
+      if (id !== digestQuote(chainId, this.product, signed.quote))
+        throw new Error("Quote domain mismatch");
+      // Replays remain idempotent even after fills or funding withdrawals.
+      if (await this.store.get(id)) return { id, created: false };
+      if (
+        !signed.quote.lockCollateral &&
+        signed.quote.blueMarketId === NO_BLUE_MARKET
+      ) {
+        for (let attempt = 0; ; attempt++) {
+          const q = signed.quote;
+          const funding = await walletReservations(
+            this,
+            books,
+            q.maker,
+            q.buy,
+            snapshot,
+            id,
+          );
+          const [, , , remaining, cancelled, posted] =
+            await this.client.readContract({
+              ...product,
+              functionName: "quoteStatus",
+              args: [q],
+              blockNumber: snapshot.blockNumber,
+            });
+          if (cancelled || !remaining || q.expiry < snapshot.timestamp)
+            throw new RangeError("Quote is closed or expired");
+          const needed = q.buy ? remaining : q.maxWeth - posted;
+          if (funding.balance < funding.balanceReserved + needed)
+            throw new RangeError(
+              "Insufficient unreserved wallet collateral for this borrow quote. Refresh funding and reduce collateral.",
+            );
+          if (funding.allowance < funding.reserved + needed)
+            throw new RangeError(
+              "Collateral allowance is below the aggregate quote requirement. Refresh funding and approve again.",
+            );
+          const latest = await this.snapshot();
+          if (latest.stale) throw new Error("Chain snapshot is stale");
+          if (
+            latest.blockNumber === snapshot.blockNumber &&
+            latest.timestamp === snapshot.timestamp
+          )
+            break;
+          if (attempt >= 2)
+            throw new Error(
+              "Chain changed during funding checks. Refresh and try again.",
+            );
+          snapshot = latest;
+        }
+      }
+      if (signed.quote.lockCollateral) {
+        const q = signed.quote;
+        const [[, , , remaining, cancelled, posted], escrow] =
+          await Promise.all([
+            this.client.readContract({
+              ...product,
+              functionName: "quoteStatus",
+              args: [q],
+              blockNumber: snapshot.blockNumber,
+            }),
+            this.client.readContract({
+              ...product,
+              functionName: "collateralEscrow",
+              args: [id],
+              blockNumber: snapshot.blockNumber,
+            }),
+          ]);
+        if (cancelled || !remaining || q.expiry < snapshot.timestamp)
+          throw new RangeError("Quote is closed or expired");
+        if (escrow < q.maxWeth - posted)
+          throw new RangeError(
+            "Locked borrow quote must be fully funded in escrow before publication",
+          );
+      }
+      if (signed.quote.blueMarketId !== NO_BLUE_MARKET) {
+        const funding = await blueReservations(
+          this,
+          books,
+          signed.quote.maker,
+          signed.quote.blueMarketId,
+          signed.quote.salt,
+          signed.quote.tenor,
+          snapshot,
+        );
+        const [, , , remaining, cancelled] = await this.client.readContract({
+          ...product,
+          functionName: "quoteStatus",
+          args: [signed.quote],
+          blockNumber: snapshot.blockNumber,
+        });
+        if (cancelled || !remaining || signed.quote.expiry < snapshot.timestamp)
+          throw new RangeError("Quote is closed or expired");
+        if (remaining > funding.availableToQuote)
+          throw new RangeError("Insufficient unreserved Morpho Blue funds");
+      }
+      return {
+        id,
+        created: await this.store.put(id, signed, {
+          receivedAt: BigInt(Math.floor(Date.now() / 1000)),
+          blockNumber: snapshot.blockNumber,
+          timestamp: snapshot.timestamp,
+        }),
+      };
     };
+    return signed.quote.blueMarketId === NO_BLUE_MARKET
+      ? withWalletFundingLock(this, signed.quote, publish)
+      : withBlueFundingLock(this, signed.quote, publish);
   }
 
   async reserved(wallet: Address, buy: boolean) {
     const snapshot = await this.snapshot();
-    const entries = (await this.store.all()).filter(
+    const entries = (await this.store.active(snapshot.timestamp)).filter(
       ({ signed: { quote: q } }) =>
-        q.maker === wallet &&
+        q.maker.toLowerCase() === wallet.toLowerCase() &&
         q.buy === buy &&
         q.expiry >= snapshot.timestamp &&
-        q.blueMarketId === NO_BLUE_MARKET,
+        q.blueMarketId === NO_BLUE_MARKET &&
+        !q.lockCollateral,
     );
     const amounts = await Promise.all(
       entries.map(async ({ signed: { quote } }) => {
@@ -171,6 +277,69 @@ export class Book {
     };
   }
 
+  // Validate candidates only as needed for a confirmation, at one fresh block.
+  // Temporary funding failures are derived state, never permanent cancellation.
+  async reviewFill(id: Hex, taker: Address, units: bigint, assets: bigint) {
+    if (units <= 0n || assets <= 0n)
+      throw new RangeError("Invalid fill amount");
+    const original = await this.store.get(id);
+    if (!original) throw new RangeError("Unknown quote");
+    const snapshot = await this.snapshot();
+    if (snapshot.stale) throw new Error("Stale order book");
+    const q = original.quote;
+    const candidates = (await this.store.active(snapshot.timestamp))
+      .filter(
+        ({ signed: { quote } }) =>
+          quote.buy === q.buy &&
+          quote.tenor === q.tenor &&
+          quote.templateCommitment === this.deployment.template &&
+          quote.start <= snapshot.timestamp &&
+          quote.expiry >= snapshot.timestamp &&
+          quote.maker.toLowerCase() !== taker.toLowerCase() &&
+          (quote.allowedTaker === zeroAddress ||
+            quote.allowedTaker.toLowerCase() === taker.toLowerCase()),
+      )
+      .sort((a, b) =>
+        compareQuotes(
+          { id: a.id, buy: q.buy, unitPrice: tickPrice(a.signed.quote.tick) },
+          { id: b.id, buy: q.buy, unitPrice: tickPrice(b.signed.quote.tick) },
+        ),
+      );
+    const checked = [];
+    for (const candidate of candidates) {
+      // RPC failures propagate: an unavailable read is not proof of invalidity.
+      const row = await this.state(candidate.id, candidate.signed, snapshot);
+      checked.push(row);
+      if (row.status !== "active" && row.status !== "partially filled")
+        continue;
+      const net = row.unitPrice - row.settlementFee;
+      const requested = q.buy && net > 0n ? ceilDiv(assets * WAD, net) : units;
+      if (requested <= 0n || requested > row.estimatedUnits) continue;
+      const settlement = settle(q.buy, row.tick, row.settlementFee, requested);
+      const payment = q.buy ? settlement.sellerAssets : settlement.buyerAssets;
+      if (payment <= 0n) continue;
+      const price = q.buy
+        ? await this.readCollateralPrice(snapshot.blockNumber)
+        : null;
+      const collateralPricing =
+        price === null
+          ? null
+          : {
+              price,
+              lltv: this.deployment.market.collateralParams[
+                this.deployment.wrappedIndex
+              ].lltv,
+            };
+      return {
+        snapshot,
+        collateralPricing,
+        checked,
+        match: { row, units: requested, assets: payment },
+      };
+    }
+    return { snapshot, checked, match: null };
+  }
+
   async list(tenor: number, template: Hex) {
     const snapshot = await this.snapshot();
     const supported = await this.client.readContract({
@@ -181,7 +350,7 @@ export class Book {
     });
     if (!supported || template !== this.deployment.template)
       throw new RangeError("Unsupported tenor or template");
-    const entries = (await this.store.all()).filter(
+    const entries = (await this.store.active(snapshot.timestamp)).filter(
       ({ signed: { quote } }) =>
         quote.tenor === tenor && quote.templateCommitment === template,
     );
@@ -248,28 +417,36 @@ export class Book {
     const makerToken = q.buy ? deployment.market.loanToken : deployment.wrapped;
     const makerSpender = q.buy ? deployment.core : this.product;
     const blueFunded = q.blueMarketId !== NO_BLUE_MARKET;
-    const fundingRead = blueFunded
+    const fundingRead = q.lockCollateral
       ? this.client
           .readContract({
             ...product,
-            functionName: "blueBidCapacity",
-            args: [q, timestamp],
+            functionName: "collateralEscrow",
+            args: [id],
           })
-          .then(([callback, assets]) => ({ callback, assets }))
-          .catch(() => null)
-      : Promise.all([
-          balance(this.client, makerToken, q.maker, blockNumber),
-          allowance(
-            this.client,
-            makerToken,
-            q.maker,
-            makerSpender,
-            blockNumber,
-          ),
-        ]).then(([funds, approved]) => ({
-          callback: null,
-          assets: min(funds, approved),
-        }));
+          .then((assets) => ({ callback: null, assets }))
+      : blueFunded
+        ? this.client
+            .readContract({
+              ...product,
+              functionName: "blueBidCapacity",
+              args: [q, timestamp],
+            })
+            .then(([callback, assets]) => ({ callback, assets }))
+            .catch(() => null)
+        : Promise.all([
+            balance(this.client, makerToken, q.maker, blockNumber),
+            allowance(
+              this.client,
+              makerToken,
+              q.maker,
+              makerSpender,
+              blockNumber,
+            ),
+          ]).then(([funds, approved]) => ({
+            callback: null,
+            assets: min(funds, approved),
+          }));
     const [statusResult, authorized, fundingResult, terms] = await Promise.all([
       this.client.readContract({
         ...product,
@@ -329,7 +506,9 @@ export class Book {
     else if (funding === 0n)
       fundingStatus = blueFunded
         ? "no withdrawable Blue liquidity"
-        : "maker allowance or balance missing";
+        : q.lockCollateral
+          ? "quote collateral escrow missing"
+          : "maker allowance or balance missing";
     else if (sideAmounts.sellerAssets === 0n)
       fundingStatus = "dust at the current fee and funding";
     else if (terms.initialized) {
@@ -374,6 +553,12 @@ export class Book {
     else if (remaining === 0n) status = "exhausted";
     else if (timestamp < q.start) status = "future";
     else if (fundingStatus) status = "currently unfillable";
+    if (
+      status === "cancelled" ||
+      status === "expired" ||
+      status === "exhausted"
+    )
+      fundingStatus = null;
     if (status !== "active" && status !== "partially filled")
       estimatedUnits = 0n;
 
@@ -392,11 +577,20 @@ export class Book {
       expiry: q.expiry,
       allowedTaker: q.allowedTaker,
       remaining,
+      maxAssets: q.maxAssets,
+      maxWeth: q.maxWeth,
       consumed,
       estimatedUnits,
       status,
       fundingStatus,
-      fundingSource: blueFunded ? "blue" : q.buy ? "wallet" : "collateral",
+      lockCollateral: q.lockCollateral,
+      fundingSource: blueFunded
+        ? "blue"
+        : q.buy
+          ? "wallet"
+          : q.lockCollateral
+            ? "escrow"
+            : "collateral",
       fundingCallback: fundingResult?.callback ?? null,
       funding,
       wethPosted: posted,
@@ -416,16 +610,54 @@ export class Book {
 
   async positions(wallet: Address) {
     const { blockNumber } = await this.snapshot();
-    const markets = new Map<Hex, "lend" | "borrow">();
-    for (const { marketId, maker, taker, buy } of await this.fills(
-      undefined,
+    // Indexer WalletMarket persists first observed fill time for both parties.
+    // RPC logs cover index lag or an unavailable local indexer, using block time.
+    const indexed = await indexedPositionOpenings(
+      this,
+      wallet,
       blockNumber,
-    )) {
-      if (maker === wallet || taker === wallet)
-        markets.set(marketId, (maker === wallet) === buy ? "lend" : "borrow");
+    ).catch(() => new Map<Hex, bigint>());
+    const timestamps = new Map<bigint, bigint>();
+    const markets = new Map<
+      Hex,
+      { side: "lend" | "borrow"; openedAt: bigint }
+    >();
+    for (const {
+      marketId,
+      maker,
+      taker,
+      buy,
+      blockNumber: fillBlock,
+    } of await this.fills(undefined, blockNumber)) {
+      if (
+        maker.toLowerCase() === wallet.toLowerCase() ||
+        taker.toLowerCase() === wallet.toLowerCase()
+      ) {
+        let executionTimestamp = timestamps.get(fillBlock);
+        if (executionTimestamp === undefined) {
+          executionTimestamp = (
+            await this.client.getBlock({ blockNumber: fillBlock })
+          ).timestamp;
+          timestamps.set(fillBlock, executionTimestamp);
+        }
+        const indexedOpening = indexed.get(marketId);
+        if (indexedOpening !== undefined && indexedOpening < executionTimestamp)
+          executionTimestamp = indexedOpening;
+        const previous = markets.get(marketId);
+        markets.set(marketId, {
+          side:
+            (maker.toLowerCase() === wallet.toLowerCase()) === buy
+              ? "lend"
+              : "borrow",
+          openedAt:
+            previous && previous.openedAt < executionTimestamp
+              ? previous.openedAt
+              : executionTimestamp,
+        });
+      }
     }
     return Promise.all(
-      [...markets].reverse().map(async ([id, side]) => {
+      [...markets].reverse().map(async ([id, { side, openedAt }]) => {
         const current = await position(
           this.client,
           id,
@@ -437,6 +669,7 @@ export class Book {
           id,
           side: current.debt ? "borrow" : current.credit ? "lend" : side,
           maturity: Number(current.market.maturity),
+          openedAt: Number(openedAt),
           debt: current.debt,
           credit: current.credit,
           collateral:
