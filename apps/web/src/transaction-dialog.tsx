@@ -5,6 +5,7 @@ import { InlineNotice } from "@/components/inline-notice";
 import { MorphingText } from "@/components/morphing-text";
 import { Token } from "./token";
 import { short } from "./market";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import type { TransactionState } from "./transaction";
 
 const phases = {
@@ -151,9 +152,47 @@ export function TransactionStatus({ state }: { state: TransactionState }) {
 
 export type TransactionSummaryItem = {
   label: string;
-  value: string;
+  value: ReactNode;
   valueClassName?: string;
 };
+
+// Measure the natural content, then animate its container without scaling text.
+// The tab row remains outside this region so its underline stays on the row.
+function PositionPanel({
+  panel,
+  children,
+}: {
+  panel: { id: string; labelledBy: string };
+  children: ReactNode;
+}) {
+  const contentRef = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState<number>();
+  const reducedMotion = useReducedMotion();
+  useLayoutEffect(() => {
+    const content = contentRef.current;
+    if (!content) return;
+    const measure = () => setHeight(content.offsetHeight);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <motion.div
+      role="tabpanel"
+      id={panel.id}
+      aria-labelledby={panel.labelledBy}
+      tabIndex={0}
+      className="position-manage-panel"
+      initial={false}
+      animate={{ height: reducedMotion ? "auto" : (height ?? "auto") }}
+      transition={{ duration: reducedMotion ? 0 : 0.25, ease: "easeOut" }}
+    >
+      <div ref={contentRef}>{children}</div>
+    </motion.div>
+  );
+}
 
 export function TransactionDialog({
   open,
@@ -168,6 +207,11 @@ export function TransactionDialog({
   onConfirm,
   onDone,
   doneLabel,
+  children,
+  actionDisabled = false,
+  navigation,
+  summaryPanel,
+  summaryRows,
 }: {
   open: boolean;
   title: string;
@@ -181,6 +225,11 @@ export function TransactionDialog({
   onConfirm: () => void;
   onDone: () => void;
   doneLabel: string;
+  children?: ReactNode;
+  actionDisabled?: boolean;
+  navigation?: ReactNode;
+  summaryPanel?: { id: string; labelledBy: string };
+  summaryRows?: ReactNode;
 }) {
   const reducedMotion = useReducedMotion();
   const transition = {
@@ -191,46 +240,33 @@ export function TransactionDialog({
   const review = phase === "review";
   const retry = phase === "failed" || phase === "rejected";
   const done = phase === "success" || phase === "unknown";
-  return (
-    <ConfirmationDialog
-      open={open}
-      title={title}
-      description="Verify the details before submitting this action."
-      busy={busy}
-      done={done}
-      actionDisabled={!review && !retry}
-      confirmLabel={retry ? "Review again" : "Confirm"}
-      onConfirm={onConfirm}
-      onClose={onClose}
-      onCloseComplete={onCloseComplete}
-      successAction={{ label: doneLabel, onClick: onDone }}
-      status={review ? undefined : <TransactionStatus state={state} />}
+  const summaryContent = (
+    <motion.div
+      layout={summaryPanel ? undefined : "position"}
+      transition={transition}
+      className="review-summary"
+      data-state={phase}
     >
-      {hero ? (
-        <div className="review-hero">
-          <span>{hero.label}</span>
-          <div className="review-amount">
-            <Token symbol={hero.symbol} size="lg" />
-            <strong>
-              <MorphingText text={`${hero.amount} ${hero.symbol}`} />
-            </strong>
+      <dl className="ticket-summary">
+        {summary.map(({ label, value, valueClassName }) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd className={valueClassName}>{value}</dd>
           </div>
-        </div>
-      ) : null}
-      <motion.div
-        layout="position"
-        transition={transition}
-        className="review-summary"
-        data-state={phase}
-      >
-        <dl className="ticket-summary">
-          {summary.map(({ label, value, valueClassName }) => (
-            <div key={label}>
-              <dt>{label}</dt>
-              <dd className={valueClassName}>{value}</dd>
-            </div>
-          ))}
-        </dl>
+        ))}
+        {summaryRows}
+      </dl>
+      {children}
+      {summaryPanel ? (
+        <>
+          {review && warning ? <InlineNotice>{warning}</InlineNotice> : null}
+          {retry ? (
+            <p className="review-retry-hint">
+              Review the details before submitting again.
+            </p>
+          ) : null}
+        </>
+      ) : (
         <AnimatePresence initial={false} mode="wait">
           {review && warning ? (
             <motion.div
@@ -256,7 +292,41 @@ export function TransactionDialog({
             </motion.p>
           ) : null}
         </AnimatePresence>
-      </motion.div>
+      )}
+    </motion.div>
+  );
+  return (
+    <ConfirmationDialog
+      open={open}
+      title={title}
+      description="Verify the details before submitting this action."
+      busy={busy}
+      done={done}
+      actionDisabled={actionDisabled || (!review && !retry)}
+      confirmLabel={retry ? "Review again" : "Confirm"}
+      onConfirm={onConfirm}
+      onClose={onClose}
+      onCloseComplete={onCloseComplete}
+      successAction={{ label: doneLabel, onClick: onDone }}
+      status={review ? undefined : <TransactionStatus state={state} />}
+    >
+      {navigation}
+      {hero ? (
+        <div className="review-hero">
+          <span>{hero.label}</span>
+          <div className="review-amount">
+            <Token symbol={hero.symbol} size="lg" />
+            <strong>
+              <MorphingText text={`${hero.amount} ${hero.symbol}`} />
+            </strong>
+          </div>
+        </div>
+      ) : null}
+      {summaryPanel ? (
+        <PositionPanel panel={summaryPanel}>{summaryContent}</PositionPanel>
+      ) : (
+        summaryContent
+      )}
     </ConfirmationDialog>
   );
 }

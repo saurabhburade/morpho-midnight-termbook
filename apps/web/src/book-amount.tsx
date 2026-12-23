@@ -12,7 +12,7 @@ export function BookAmount({
   description?: string;
   fixed?: boolean;
 }) {
-  if (decimals === undefined) return <span>—</span>;
+  if (decimals === undefined) return <span>0.00</span>;
   const exact = formatUnits(value, decimals);
   return (
     <span title={description ? `${description} · ${exact}` : exact}>

@@ -3,7 +3,7 @@ import { json } from "../../../packages/sdk/src/quote.ts";
 
 export const DAY = 86_400;
 export type Network = "ethereum" | "base";
-export type Funding = "wallet" | "blue" | "collateral";
+export type Funding = "wallet" | "blue" | "collateral" | "escrow";
 export type Side = "borrow" | "lend";
 
 export type Deployment = {
@@ -25,7 +25,11 @@ export type Deployment = {
 };
 
 export type QuoteRow = {
+  receivedAt?: string;
+  maxAssets?: string;
+  maxWeth?: string;
   revolving?: boolean;
+  lockCollateral?: boolean;
   id: Hex;
   maker: Address;
   buy: boolean;
@@ -39,6 +43,7 @@ export type QuoteRow = {
   estimatedUnits: string;
   availableAssets?: string;
   settlementFee: string;
+  fundingStatus?: string | null;
   fundingSource: Funding;
   funding: string;
   allowedTaker: Address;
@@ -54,7 +59,15 @@ export type Book = {
 export type QuoteDraft = Partial<
   Pick<
     QuoteInput,
-    "buy" | "cap" | "apr" | "hours" | "funding" | "blueMarket" | "maxWeth"
+    | "salt"
+    | "buy"
+    | "cap"
+    | "apr"
+    | "hours"
+    | "funding"
+    | "blueMarket"
+    | "maxWeth"
+    | "lockCollateral"
   >
 >;
 
@@ -69,6 +82,7 @@ export type QuoteInput = {
   blueMarket: string;
   collateralPerUnitWad: bigint;
   maxWeth: string;
+  lockCollateral?: boolean;
 };
 
 const shortNumber = new Intl.NumberFormat("en-US", {
@@ -91,6 +105,16 @@ const calendar = new Intl.DateTimeFormat("en-US", {
   year: "numeric",
   timeZone: "UTC",
 });
+const calendarWithTime = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+  timeZone: "UTC",
+  timeZoneName: "short",
+});
 
 export const short = (value: string) =>
   `${value.slice(0, 6)}…${value.slice(-4)}`;
@@ -100,7 +124,7 @@ export const apr = (q: QuoteRow) =>
   q.indicatedAprWad === null
     ? null
     : Number(formatUnits(BigInt(q.indicatedAprWad), 16));
-export const aprLabel = (q: QuoteRow) => apr(q)?.toFixed(2) ?? "—";
+export const aprLabel = (q: QuoteRow) => apr(q)?.toFixed(2) ?? "0.00";
 export const fillable = (q: QuoteRow) =>
   q.status === "active" || q.status === "partially filled";
 export const display = (
@@ -133,10 +157,12 @@ export function rollingMaturity(tenor: number) {
   return `${tenor / DAY} ${tenor === DAY ? "day" : "days"} after each fill`;
 }
 
-export function maturityDate(seconds: number) {
+export function maturityDate(seconds: number, includeTime = false) {
   return Math.abs(seconds * 1000) > 8.64e15
-    ? "—"
-    : calendar.format(new Date(seconds * 1000));
+    ? "Unavailable"
+    : (includeTime ? calendarWithTime : calendar).format(
+        new Date(seconds * 1000),
+      );
 }
 
 export function expiresIn(expiry: string, reference: number) {
@@ -158,6 +184,10 @@ export function amount(value: string, decimals: number): bigint {
   )
     return 0n;
   return parseUnits(normalized, decimals);
+}
+
+export function quoteExpiryHours(buy: boolean, hours: number): number {
+  return buy ? hours : 24;
 }
 
 export function validQuoteExpiry(hours: number): boolean {

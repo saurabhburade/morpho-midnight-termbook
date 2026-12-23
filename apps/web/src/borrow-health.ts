@@ -3,6 +3,10 @@ import { WAD } from "../../../packages/sdk/src/quote.ts";
 import { ceilDiv } from "../../../packages/sdk/src/math.ts";
 import type { Book } from "./market";
 
+const MIN_BORROW_HEALTH_FACTOR_BPS = 11_000n;
+export const MIN_BORROW_HEALTH_FACTOR =
+  Number(MIN_BORROW_HEALTH_FACTOR_BPS) / 10_000;
+
 export const getHealthFactorColor = (
   value: number | string | null | undefined,
 ) => {
@@ -48,7 +52,9 @@ export function borrowHealthFactor(
   return Number((maxDebt * WAD) / debt) / Number(WAD);
 }
 
-// Reserve a 1.05 health factor at maturity. Round the slider limit down.
+// Reserve the configured minimum health factor at maturity. Round down.
 export function maxBorrowBps(lltv: bigint) {
-  return Number((lltv * 10_000n * 100n) / (105n * WAD));
+  return Number(
+    (lltv * 10_000n * 10_000n) / (MIN_BORROW_HEALTH_FACTOR_BPS * WAD),
+  );
 }

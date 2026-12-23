@@ -10,7 +10,7 @@ import {
 
 afterEach(() => vi.unstubAllGlobals());
 
-it("builds cumulative loan depth and distinguishes simple APR from compounded APY", () => {
+it("builds cumulative loan depth with simple APR", () => {
   const levels = ["1000000", "2300000"].map((assets, tick) => ({
     assets,
     tick,
@@ -20,7 +20,6 @@ it("builds cumulative loan depth and distinguishes simple APR from compounded AP
   const rows = depthRows(levels, (365 * DAY) / 2);
   expect(rows.map((r) => r.total)).toEqual([1000000n, 3300000n]);
   expect(rows[0].apr).toBeCloseTo(50);
-  expect(rows[0].apy).toBeCloseTo(56.25);
   expect(fixedApr(800000000000000000n, 0)).toBeNull();
   expect(fixedApr(0n, DAY)).toBeNull();
 });

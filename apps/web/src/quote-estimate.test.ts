@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { DAY, rollingMaturity } from "./market";
+import { borrowHealthFactor } from "./borrow-health";
+import { amount, DAY, rollingMaturity } from "./market";
 import {
   collateralDraft,
   marketBorrowEstimate,
@@ -82,11 +83,23 @@ describe("fork collateral", () => {
   const tokens = { loanDecimals: 6, collateralDecimals: 8 };
   it("quotes 8-decimal cbBTC per 1,000 USDC and rounds up at maturity", () => {
     expect(collateralDraft(draft, 30 * DAY, tokens, book)).toEqual({
-      collateralPerUnitWad: 2500000000000000n,
-      maxWeth: "0.00002521",
+      collateralPerUnitWad: 2619173000000000n,
+      maxWeth: "0.00002641",
     });
   });
-  it("uses the Blue limit, allows lower LTV, and rejects a target above the 1.05 floor", () => {
+  it("suggests at least 1.1 HF and rejects collateral sized for the previous 1.05 minimum", () => {
+    const suggested = collateralDraft(draft, 30 * DAY, tokens, book);
+    const debt = quoteEstimate(draft.cap, draft.apr, 30 * DAY, 6)?.total ?? 0n;
+    const collateral = amount(suggested.maxWeth, tokens.collateralDecimals);
+    expect(borrowHealthFactor(debt, collateral, book)).toBeGreaterThanOrEqual(
+      1.1,
+    );
+    expect(
+      collateralDraft(draft, 30 * DAY, tokens, book, "0.00002521")
+        .collateralPerUnitWad,
+    ).toBe(0n);
+  });
+  it("uses the Blue limit, allows lower LTV, and rejects a target above the 1.1 floor", () => {
     const blueBook = {
       ...book,
       collateralPricing: {
@@ -95,7 +108,7 @@ describe("fork collateral", () => {
       },
     };
     const suggested = collateralDraft(draft, 30 * DAY, tokens, blueBook);
-    expect(suggested.collateralPerUnitWad).toBe(2857143000000000n);
+    expect(suggested.collateralPerUnitWad).toBe(2993564000000000n);
     const extra = collateralDraft(draft, 30 * DAY, tokens, blueBook, "0.5");
     expect(extra.maxWeth).toBe("0.5");
     expect(extra.collateralPerUnitWad).toBe(
@@ -119,8 +132,8 @@ describe("fork collateral", () => {
     expect(
       collateralDraft(draft, 30 * DAY, { ...tokens, loanDecimals: 18 }, other),
     ).toEqual({
-      collateralPerUnitWad: 2500n,
-      maxWeth: collateralDraft(draft, 30 * DAY, tokens, book).maxWeth,
+      collateralPerUnitWad: 2620n,
+      maxWeth: "0.00002642",
     });
   });
   it("does not suggest collateral from stale or missing prices", () => {

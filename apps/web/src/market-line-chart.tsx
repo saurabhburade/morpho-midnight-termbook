@@ -46,10 +46,10 @@ const timeLabel = new Intl.DateTimeFormat("en-GB", {
   timeZone: "UTC",
 });
 const sideInfo = [
-  { id: "lend", name: "Lend APY", color: "var(--liquidity-lend)" },
-  { id: "borrow", name: "Borrow APY", color: "var(--liquidity-borrow)" },
+  { id: "lend", name: "Lend APR", color: "var(--liquidity-lend)" },
+  { id: "borrow", name: "Borrow APR", color: "var(--liquidity-borrow)" },
 ] as const;
-const formatApy = (value: number) => `${value.toFixed(2)}%`;
+const formatApr = (value: number) => `${value.toFixed(2)}%`;
 const fillTimeLabel = new Intl.DateTimeFormat("en-GB", {
   hour: "2-digit",
   minute: "2-digit",
@@ -104,14 +104,14 @@ export function MarketLineChart(
     queryKey:
       "deployment" in props
         ? [
-            "product-apy-history",
+            "product-apr-history",
             props.deployment.chainId,
             props.deployment.product,
             props.deployment.id,
             props.tenor,
             selectedInterval,
           ]
-        : ["midnight-apy-history", props.market?.market_id, selectedInterval],
+        : ["midnight-apr-history", props.market?.market_id, selectedInterval],
     queryFn:
       "deployment" in props
         ? ({ signal }) =>
@@ -143,10 +143,10 @@ export function MarketLineChart(
     ? "Fill history unavailable."
     : "No fills in this interval.";
   const label = history.isPending
-    ? "Fixed APY"
+    ? "Fixed APR"
     : market
-      ? `${selectedInterval} fixed APY for the ${maturityDate(market.maturity)} market`
-      : `${selectedInterval} executed fixed APY for ${"tenor" in props ? props.tenor / DAY : ""} day TermProduct fills`;
+      ? `${selectedInterval} fixed APR for the ${maturityDate(market.maturity)} market`
+      : `${selectedInterval} executed fixed APR for ${"tenor" in props ? props.tenor / DAY : ""} day TermProduct fills`;
 
   return (
     <LineChart
@@ -156,8 +156,8 @@ export function MarketLineChart(
       domain={domain}
       variant="line"
       curve="step-after"
-      formatTick={formatApy}
-      formatValue={formatApy}
+      formatTick={formatApr}
+      formatValue={formatApr}
       status={history.isPending ? "loading" : "ready"}
       loadingLabel=""
       labels={{ noData: "No fill", missing: "no fill" }}
@@ -218,7 +218,7 @@ export function MarketLineChart(
                       {row.name}
                     </span>
                     <span className="font-mono tabular-nums">
-                      {formatApy(row.value ?? 0)}
+                      {formatApr(row.value ?? 0)}
                     </span>
                   </div>
                   <p className="pl-3 text-[10px] text-muted-foreground">

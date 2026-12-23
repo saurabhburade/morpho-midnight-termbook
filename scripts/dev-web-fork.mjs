@@ -13,6 +13,10 @@ import {
   http,
   parseAbi,
 } from "viem";
+import {
+  RPC_READ_METHODS,
+  validateReadRpcBatch,
+} from "../packages/sdk/src/rpc-batch.ts";
 import { forkResolver, fundToken } from "./fork-markets.mjs";
 import { RejectedMatch } from "../apps/orderbook/src/matching.ts";
 import { Book } from "../apps/orderbook/src/book.ts";
@@ -104,7 +108,7 @@ async function body(request) {
   let result = "";
   for await (const chunk of request) {
     result += chunk;
-    if (result.length > 32768) throw new Error("Request exceeds limit");
+    if (result.length > 1_048_576) throw new Error("Request exceeds limit");
   }
   return JSON.parse(result);
 }
@@ -253,7 +257,15 @@ try {
     );
     const history = await seedForkHistory({
       rpc,
-      book,
+      // Seeding deliberately replays old chain timestamps. Keep live serving's
+      // freshness window unchanged; the historical book shares only its store.
+      book: new Book(
+        client,
+        deployment,
+        book.store,
+        deployed.blockNumber,
+        (1n << 64n) - 1n,
+      ),
       actors: accounts.slice(2, 6),
       fund,
       endTimestamp: process.env.FORK_HISTORY_END_TIMESTAMP
@@ -306,23 +318,7 @@ try {
   );
   const products = new Set([product]);
   const testers = [tester, accounts[6]].map((address) => getAddress(address));
-  const readMethods = new Set([
-    "eth_chainId",
-    "web3_clientVersion",
-    "eth_call",
-    "eth_blockNumber",
-    "eth_getCode",
-    "eth_getBalance",
-    "eth_getBlockByNumber",
-    "eth_getBlockByHash",
-    "eth_getTransactionReceipt",
-    "eth_getTransactionByHash",
-    "eth_getTransactionCount",
-    "eth_estimateGas",
-    "eth_gasPrice",
-    "eth_maxPriorityFeePerGas",
-    "eth_feeHistory",
-  ]);
+  const readMethods = RPC_READ_METHODS;
   const targets = new Set(
     [product, USDC, WETH, CORE, deployment.blue, deployment.blueFactory].map(
       (x) => x.toLowerCase(),
@@ -402,6 +398,17 @@ try {
         send(response, 200, await faucets.get(key));
         return;
       }
+      if (Array.isArray(payload)) {
+        validateReadRpcBatch(payload);
+        const result = await fetch(rpc, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: json(payload),
+          redirect: "error",
+        });
+        send(response, 200, await result.json());
+        return;
+      }
       const { id, method, params = [] } = payload;
       if (method === "eth_accounts" || method === "eth_requestAccounts") {
         send(response, 200, { jsonrpc: "2.0", id, result: testers });
@@ -444,6 +451,10 @@ try {
       });
     }
   });
+  // The book server is dispatched through the gateway rather than listen().
+  // Forward lifecycle events so expiry cleanup also runs in the fork stack.
+  gateway.on("listening", () => bookServer.emit("listening"));
+  gateway.on("close", () => bookServer.emit("close"));
   const gatewayPort = await listen(gateway);
   console.log(
     `Local fork ready. Test wallet ${tester}. Use the faucet before your first fill.`,

@@ -1,3 +1,4 @@
+import { anvilAccountKey, preferredAnvilAccounts } from "./anvil-accounts";
 import { connectorsForWallets, type Wallet } from "@rainbow-me/rainbowkit";
 import { injectedWallet } from "@rainbow-me/rainbowkit/wallets";
 import {
@@ -9,6 +10,11 @@ import {
 import { base, mainnet } from "viem/chains";
 import { createConfig, createConnector, http } from "wagmi";
 import { request } from "./market";
+import {
+  READ_MULTICALL,
+  RPC_BATCH,
+  RPC_READ_METHODS,
+} from "../../../packages/sdk/src/rpc-batch.ts";
 
 export const anvilEnabled =
   import.meta.env.DEV && import.meta.env.VITE_ANVIL_WALLET === "1";
@@ -44,11 +50,15 @@ export function anvilWallet(): Wallet {
     createConnector: (details) =>
       createConnector((config) => {
         let sequence = 0;
+        const reads = http("/api/dev/rpc", { batch: RPC_BATCH })({
+          chain: forkChain,
+        });
         const rpc: Pick<EIP1193Provider, "request"> = {
           request: (async (args: {
             method: string;
             params?: readonly unknown[];
           }) => {
+            if (RPC_READ_METHODS.has(args.method)) return reads.request(args);
             const result = await request<{
               result?: unknown;
               error?: { message: string; code?: number; data?: unknown };
@@ -64,8 +74,9 @@ export function anvilWallet(): Wallet {
           }) as EIP1193Provider["request"],
         };
         const accounts = async () =>
-          (await rpc.request({ method: "eth_accounts" })).map((address) =>
-            getAddress(address),
+          preferredAnvilAccounts(
+            await rpc.request({ method: "eth_accounts" }),
+            localStorage.getItem(anvilAccountKey(forkChain.id)),
           );
         return {
           ...details,
@@ -152,15 +163,18 @@ const connectors = connectorsForWallets(
 export const wagmiConfig = createConfig({
   chains: [localChain, localBase, mainnet, base],
   connectors,
+  batch: { multicall: READ_MULTICALL },
   ssr: true,
   transports: {
     [localChain.id]: http(
       anvilEnabled && forkChain === localChain ? "/api/dev/rpc" : undefined,
+      { batch: RPC_BATCH },
     ),
     [localBase.id]: http(
       anvilEnabled && forkChain === localBase ? "/api/dev/rpc" : undefined,
+      { batch: RPC_BATCH },
     ),
-    [mainnet.id]: http(),
-    [base.id]: http(),
+    [mainnet.id]: http(undefined, { batch: RPC_BATCH }),
+    [base.id]: http(undefined, { batch: RPC_BATCH }),
   },
 });

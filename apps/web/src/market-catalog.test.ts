@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { marketRoute } from "./market-route";
+import { blueCatalog, marketRoute, navigateMarket } from "./market-route";
 import {
   listBlueMarkets,
   listCatalogPairs,
@@ -96,6 +96,7 @@ it("ranks listed Blue markets across pages by USD TVL, keeping duplicate pairs a
     .mockResolvedValueOnce(page(row("d", 10, 80), row("e", 0, 0)));
   vi.stubGlobal("fetch", fetch);
   const markets = await listBlueMarkets(8453, new AbortController().signal);
+  expect(fetch.mock.calls[0][0]).toBe("/api/morpho/graphql");
   const first = JSON.parse(fetch.mock.calls[0][1].body);
   expect(first.query).toContain("listed: true");
   expect(first.variables).toEqual({ chain: 8453, skip: 0 });
@@ -136,9 +137,47 @@ it("ranks listed Blue markets across pages by USD TVL, keeping duplicate pairs a
 });
 
 it("normalizes Blue URLs and distinguishes invalid links from the home page", () => {
-  const id = "0x" + "Ab".repeat(32);
+  const id = `0x${"Ab".repeat(32)}`;
+  expect(marketRoute(`/${id}/`)).toBe(id.toLowerCase());
   expect(marketRoute(`/market/${id}/`)).toBe(id.toLowerCase());
+  expect(marketRoute("/123")).toBeNull();
+  expect(marketRoute(`/${id}/other`)).toBeNull();
   expect(marketRoute("/market/123")).toBeNull();
   expect(marketRoute(`/market/${id}/other`)).toBeNull();
   expect(marketRoute("/")).toBeUndefined();
+});
+
+it("opens picker selections at their market ID route and notifies subscribers", () => {
+  const id = `0x${"Ab".repeat(32)}`;
+  const location = { pathname: "/" };
+  const listener = vi.fn();
+  const window = new EventTarget();
+  window.addEventListener("marketchange", () => {
+    listener(marketRoute(location.pathname));
+  });
+  const pushState = vi.fn((_state, _title, path: string) => {
+    location.pathname = path;
+  });
+  vi.stubGlobal("location", location);
+  vi.stubGlobal("history", { pushState });
+  vi.stubGlobal("window", window);
+
+  navigateMarket(id);
+  expect(location.pathname).toBe(`/${id.toLowerCase()}`);
+  expect(listener).toHaveBeenLastCalledWith(id.toLowerCase());
+  navigateMarket(id);
+  expect(pushState).toHaveBeenCalledTimes(1);
+  navigateMarket();
+  expect(location.pathname).toBe("/");
+  expect(listener).toHaveBeenLastCalledWith(undefined);
+});
+
+it("shares Blue catalog queries across consumers and revalidates every five minutes", () => {
+  expect(blueCatalog(1)).toMatchObject({
+    queryKey: ["blue-markets", 1],
+    staleTime: 300_000,
+    refetchInterval: 300_000,
+    gcTime: 3_600_000,
+  });
+  expect(blueCatalog(8453).queryKey).not.toEqual(blueCatalog(1).queryKey);
 });

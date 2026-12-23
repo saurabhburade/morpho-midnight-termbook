@@ -12,7 +12,7 @@ import {
 import { MotionButton } from "@/components/ui/motion-button";
 import { cn } from "@/lib/utils";
 
-/** A bounded modal with a fixed header/footer and a scrollable body. */
+/** A content-sized modal that scrolls as one surface on smaller screens. */
 export function ModalContent({
   className,
   ...props

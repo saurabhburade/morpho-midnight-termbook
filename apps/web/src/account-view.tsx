@@ -1,6 +1,8 @@
+import { LendRateRow } from "./lend-rate-comparison";
+import { usdLabel } from "./portfolio";
+import { useBorrowFunding } from "./borrow-funding";
 import {
   Check,
-  ClipboardCopy,
   Clock3,
   CircleHelp,
   Landmark,
@@ -9,15 +11,13 @@ import {
   Wallet,
 } from "lucide-react";
 import { type FormEvent, useRef, useState } from "react";
-import { formatUnits, type Hex } from "viem";
-import { fixture } from "../../../packages/sdk/src/chain.ts";
+import { formatUnits, type Address, type Hex } from "viem";
 import { MotionButton as Button } from "@/components/ui/motion-button";
 import { InlineNotice } from "@/components/inline-notice";
 import { Card, CardHeader } from "@/components/ui/card";
 import { ConfirmationDialog } from "@/components/confirmation-dialog";
 import { MorphingText } from "@/components/morphing-text";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
   type Book,
   type Deployment,
@@ -31,8 +31,13 @@ import {
   uid,
   validQuoteExpiry,
 } from "./market";
-import { borrowHealthFactor, getHealthFactorColor } from "./borrow-health";
+import {
+  MIN_BORROW_HEALTH_FACTOR,
+  borrowHealthFactor,
+  getHealthFactorColor,
+} from "./borrow-health";
 import { collateralDraft, quoteEstimate } from "./quote-estimate";
+import { LendSourcePicker, useLendSource } from "./lend-source";
 import { MaturityDetails } from "./maturity-details";
 import { anvilEnabled } from "./wallet-config";
 import { Token } from "./token";
@@ -44,6 +49,7 @@ export type Holding = {
   id: Hex;
   side: "borrow" | "lend";
   maturity: number;
+  openedAt?: number | null;
   debt: bigint;
   credit: bigint;
   collateral: bigint;
@@ -56,7 +62,8 @@ export type Activity = {
   time: number;
   hash?: Hex;
 };
-export type PositionAction = "repay" | "redeem" | "withdraw";
+import type { PositionAction } from "./position-action";
+export type { PositionAction } from "./position-action";
 
 function createQuoteForm(
   initial: QuoteDraft | undefined,
@@ -73,6 +80,7 @@ function createQuoteForm(
     blueMarket: "",
     collateralPerUnitWad: 0n,
     maxWeth: "",
+    lockCollateral: false,
     ...initial,
   };
 }
@@ -82,25 +90,28 @@ export function QuoteDialog({
   initial,
   book,
   deployment,
+  marketId,
+  account,
+  loanBalance,
   tenor,
   busy,
-  info,
   state,
   onClose,
   onPublish,
-  onCopy,
 }: {
   open: boolean;
   initial?: QuoteDraft;
   book: Book | null;
   deployment: Deployment;
+  marketId?: string;
+  account: Address | null;
+  loanBalance?: bigint;
+  collateralBalance?: bigint;
   tenor: number;
   busy: string;
-  info: string;
   state: TransactionState;
   onClose: () => void;
   onPublish: (quote: QuoteInput) => void;
-  onCopy: (value: string) => void;
 }) {
   const [draft, setDraft] = useState(() => ({
     initial,
@@ -116,7 +127,11 @@ export function QuoteDialog({
     });
   }
   const form = draft.form.buy
-    ? draft.form
+    ? {
+        ...draft.form,
+        funding: draft.form.funding,
+        blueMarket: marketId ?? "",
+      }
     : {
         ...draft.form,
         ...collateralDraft(
@@ -127,6 +142,19 @@ export function QuoteDialog({
           draft.form.maxWeth,
         ),
       };
+  const funding = useLendSource({
+    deployment,
+    account,
+    blueMarket: marketId ?? "",
+    tenor,
+    balance: loanBalance,
+    enabled: open && form.buy,
+    newSalt: form.salt,
+    depositWalletToBlue: true,
+    initialSource: form.funding,
+    initialSalt: initial?.funding === "blue" ? initial.salt : undefined,
+    refreshKey: book?.snapshot.blockNumber,
+  });
   const estimate = quoteEstimate(
     form.cap,
     form.apr,
@@ -143,25 +171,37 @@ export function QuoteDialog({
         );
   const formRef = useRef<HTMLFormElement>(null);
 
-  const update = <K extends keyof QuoteInput>(key: K, value: QuoteInput[K]) =>
-    setDraft((previous) => ({
-      ...previous,
-      form: { ...previous.form, [key]: value },
-    }));
   const term = deployment.tenors.includes(form.tenor) ? form.tenor : tenor;
-  const blue = form.buy && form.funding === "blue";
+  const blue = form.buy && funding.source === "blue";
+  const hasBlueMarket = /^0x[0-9a-f]{64}$/i.test(form.blueMarket);
   const minimum =
     form.buy ||
     (health !== null &&
-      health >= 1.05 &&
+      health >= MIN_BORROW_HEALTH_FACTOR &&
       form.collateralPerUnitWad > 0n &&
       amount(form.maxWeth, deployment.collateralDecimals) > 0n);
+  const borrowFunding = useBorrowFunding(deployment, account, !form.buy);
+  const collateralFundingWarning =
+    !form.buy && account
+      ? !borrowFunding.data || borrowFunding.error
+        ? "Collateral funding unavailable. Wait for balances or refresh."
+        : amount(form.maxWeth, deployment.collateralDecimals) >
+            BigInt(borrowFunding.data.availableToQuote)
+          ? `Insufficient unreserved ${deployment.collateralSymbol} collateral for this borrow quote.`
+          : null
+      : null;
   const enabled =
     amount(form.cap, deployment.loanDecimals) > 0n &&
     /^\d+(\.\d{1,8})?$/.test(form.apr) &&
     validQuoteExpiry(form.hours) &&
     minimum &&
-    (!blue || /^0x[0-9a-f]{64}$/i.test(form.blueMarket));
+    !collateralFundingWarning &&
+    (!form.buy || hasBlueMarket) &&
+    (!form.buy ||
+      (funding.ready &&
+        amount(form.cap, deployment.loanDecimals) <=
+          (funding.available ?? 0n) &&
+        (!blue || !!funding.selection)));
   const complete = state.phase === "success" || state.phase === "unknown";
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -170,6 +210,7 @@ export function QuoteDialog({
         ...form,
         tenor: term,
         funding: blue ? "blue" : "wallet",
+        salt: blue ? (funding.salt ?? form.salt) : form.salt,
       });
   };
   return (
@@ -177,7 +218,7 @@ export function QuoteDialog({
       open={open}
       title="Review limit order"
       description="Review the quote terms before publishing."
-      className="quote-dialog"
+      className={form.buy ? "quote-dialog quote-dialog-lend" : "quote-dialog"}
       busy={!!busy}
       done={complete}
       actionDisabled={!enabled}
@@ -205,14 +246,18 @@ export function QuoteDialog({
         <div className="review-summary">
           <dl className="ticket-summary">
             <div>
-              <dt>Market</dt>
+              <dt>{form.buy ? "Market" : "Collateral"}</dt>
               <dd>
-                {deployment.loanSymbol} / {deployment.collateralSymbol}
+                {form.buy
+                  ? `${deployment.loanSymbol} / ${deployment.collateralSymbol}`
+                  : form.maxWeth
+                    ? `${form.maxWeth} ${deployment.collateralSymbol}`
+                    : "0.00"}
               </dd>
             </div>
             <div>
               <dt>Target APR</dt>
-              <dd>{form.apr}%</dd>
+              <dd>{Number(form.apr).toFixed(2)}%</dd>
             </div>
             <div>
               <dt>Maturity</dt>
@@ -223,7 +268,7 @@ export function QuoteDialog({
               <dd>{form.hours === 168 ? "7 days" : `${form.hours} hours`}</dd>
             </div>
             <MaturityDetails
-              totalOnly={!form.buy}
+              totalOnly
               side={form.buy ? "lend" : "borrow"}
               deployment={deployment}
               estimate={estimate}
@@ -233,89 +278,180 @@ export function QuoteDialog({
                 <dt>Est. health factor</dt>
                 <dd>
                   <output className={getHealthFactorColor(health)}>
-                    {health?.toFixed(2) ?? "—"}
+                    {health?.toFixed(2) ?? "0.00"}
                   </output>
                 </dd>
               </div>
             )}
+            {form.buy && state.phase === "review" && (
+              <LendRateRow
+                deployment={deployment}
+                marketId={marketId ?? form.blueMarket}
+                payment={estimate?.principal ?? 0n}
+                total={estimate?.total ?? 0n}
+                tenor={term}
+                indicative
+              />
+            )}
           </dl>
         </div>
-        {form.buy ? (
-          <fieldset className="dialog-fields" disabled={!!busy || complete}>
-            <Label className="field field-wide" htmlFor="quote-funding">
-              Funding source
-              <select
-                id="quote-funding"
-                value={form.funding}
-                onChange={(e) =>
-                  update(
-                    "funding",
-                    e.target.value === "blue" ? "blue" : "wallet",
-                  )
-                }
-              >
-                <option value="wallet">Wallet</option>
-                <option value="blue">Morpho variable market</option>
-              </select>
-            </Label>
-            {blue ? (
-              <>
-                <Label className="field field-wide" htmlFor="blue-market">
-                  Morpho Blue market ID
-                  <Input
-                    id="blue-market"
-                    value={form.blueMarket}
-                    placeholder="0x…"
-                    onChange={(e) => update("blueMarket", e.target.value)}
-                    required
-                  />
-                </Label>
-                {deployment.id === "anvil-ethereum" ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    type="button"
-                    onClick={() => update("blueMarket", fixture.demoBlueMarket)}
-                  >
-                    Use test market
-                  </Button>
-                ) : null}
-                <button
-                  type="button"
-                  className="copy-salt field-wide"
-                  onClick={() => onCopy(form.salt)}
-                >
-                  <ClipboardCopy size={14} /> Copy funding salt{" "}
-                  {short(form.salt)}
-                </button>
-              </>
-            ) : null}
-          </fieldset>
+        {form.buy && state.phase === "review" && (
+          <div className="lend-source-review px-6 pb-4 pt-0">
+            <LendSourcePicker
+              funding={funding}
+              deployment={deployment}
+              busy={!!busy}
+            />
+          </div>
+        )}
+        {collateralFundingWarning && state.phase === "review" && (
+          <InlineNotice>{collateralFundingWarning}</InlineNotice>
+        )}
+        {form.buy &&
+          state.phase === "review" &&
+          funding.ready &&
+          amount(form.cap, deployment.loanDecimals) >
+            (funding.available ?? 0n) && (
+            <InlineNotice>
+              Amount exceeds the selected source’s available funds.
+            </InlineNotice>
+          )}
+        {form.buy && !hasBlueMarket ? (
+          <InlineNotice>
+            Select a market from the market picker before publishing.
+          </InlineNotice>
         ) : !minimum ? (
           <InlineNotice>
             Return to the order and check collateral. A current price and a
-            minimum health factor of 1.05 are required.
+            minimum health factor of {MIN_BORROW_HEALTH_FACTOR} are required.
           </InlineNotice>
         ) : null}
-        {anvilEnabled && state.phase === "review" ? (
+        {(anvilEnabled || form.buy) && state.phase === "review" ? (
           <InlineNotice>
-            Compatible orders can fill this quote immediately. Any remaining
-            amount stays open until filled, cancelled or expired.
+            {blue
+              ? "This quote uses unreserved funds from your Blue deposit. "
+              : form.buy
+                ? "Your wallet funds will be deposited into the selected Blue market and earn variable interest until filled. Deposit rounding may make the order amount slightly smaller. Confirm the deposit, then sign the quote. If signing or publishing fails, the confirmed deposit stays in Blue; retry this order to reuse it. Cancelling or expiry leaves unused funds in Blue until you withdraw them. "
+                : null}
+            {anvilEnabled
+              ? "Compatible orders can fill immediately. The remainder stays open until filled, cancelled or expired."
+              : null}
           </InlineNotice>
-        ) : null}
-        {blue && state.phase === "review" ? (
-          <InlineNotice>
-            Publishing can supply funds to Morpho Blue before the quote is
-            signed.
-          </InlineNotice>
-        ) : null}
-        {info ? (
-          <p role="status" className="ticket-warning">
-            {info}
-          </p>
         ) : null}
       </form>
     </ConfirmationDialog>
+  );
+}
+
+export function PositionRow({
+  loanUsd,
+  collateralUsd,
+  deployment,
+  position,
+  busy,
+  onAction,
+  health,
+  showMarket = false,
+}: {
+  deployment: Deployment;
+  position: Holding;
+  busy: string;
+  onAction: (id: Hex, operation: PositionAction) => void;
+  showMarket?: boolean;
+  health?: number | null;
+  loanUsd?: number | null;
+  collateralUsd?: number | null;
+}) {
+  return (
+    <article className={showMarket ? "holding portfolio-position" : "holding"}>
+      <div className="holding-main">
+        <Token symbol={deployment.loanSymbol} />
+        <div>
+          <h3>
+            {position.side === "borrow" ? "Borrowed" : "Lent"}{" "}
+            {deployment.loanSymbol}
+          </h3>
+          <p>
+            {showMarket
+              ? `${deployment.loanSymbol} / ${deployment.collateralSymbol}`
+              : ""}
+            {!showMarket && short(position.id)}
+          </p>
+        </div>
+      </div>
+      <div className="holding-metric">
+        <span>
+          {position.side === "borrow" ? "Total loan amount" : "Lender credit"}
+        </span>
+        <strong>
+          {display(
+            position.debt || position.credit,
+            deployment.loanDecimals,
+            true,
+          )}{" "}
+          {deployment.loanSymbol}
+        </strong>
+        {showMarket && <p>{usdLabel(loanUsd ?? null)}</p>}
+      </div>
+      <div className="holding-metric">
+        <span>Maturity</span>
+        <strong>{maturityDate(position.maturity)}</strong>
+      </div>
+      <div className="holding-metric">
+        <span>
+          {showMarket
+            ? "Collateral"
+            : position.side === "borrow"
+              ? `${deployment.collateralSymbol} collateral`
+              : "Redeemable"}
+        </span>
+        <strong>
+          {position.side === "borrow"
+            ? `${formatUnits(position.collateral, deployment.collateralDecimals)} ${deployment.collateralSymbol}`
+            : showMarket
+              ? "0.00"
+              : `${display(position.redeemable, deployment.loanDecimals, true)} ${deployment.loanSymbol}`}
+        </strong>
+        {showMarket && position.side === "borrow" && (
+          <p>{usdLabel(collateralUsd ?? null)}</p>
+        )}
+      </div>
+      {showMarket && (
+        <div className="holding-metric">
+          <span>Health factor</span>
+          <strong
+            className={getHealthFactorColor(
+              position.side === "borrow" ? (health ?? null) : null,
+            )}
+          >
+            {position.side === "borrow" &&
+            health !== null &&
+            health !== undefined
+              ? health.toFixed(2)
+              : "0.00"}
+          </strong>
+        </div>
+      )}
+      <div className="holding-actions flex flex-wrap gap-2">
+        {position.side === "borrow" ? (
+          <Button
+            variant="outline"
+            disabled={!!busy}
+            onClick={() => onAction(position.id, "add-collateral")}
+          >
+            Manage
+          </Button>
+        ) : (
+          <Button
+            variant="outline"
+            disabled={!!busy || !position.redeemable}
+            onClick={() => onAction(position.id, "redeem")}
+          >
+            Redeem
+          </Button>
+        )}
+      </div>
+    </article>
   );
 }
 
@@ -399,75 +535,10 @@ export function PositionsView({
         {positions.length ? (
           <div className="holdings-list">
             {positions.map((position) => (
-              <article className="holding" key={position.id}>
-                <div className="holding-main">
-                  <Token symbol={deployment.loanSymbol} />
-                  <div>
-                    <h3>
-                      {position.side === "borrow" ? "Borrowed" : "Lent"}{" "}
-                      {deployment.loanSymbol}
-                    </h3>
-                    <p>{short(position.id)}</p>
-                  </div>
-                </div>
-                <div className="holding-metric">
-                  <span>{position.side === "borrow" ? "Debt" : "Credit"}</span>
-                  <strong>
-                    {display(
-                      position.debt || position.credit,
-                      deployment.loanDecimals,
-                      true,
-                    )}{" "}
-                    {deployment.loanSymbol}
-                  </strong>
-                </div>
-                <div className="holding-metric">
-                  <span>Maturity</span>
-                  <strong>{maturityDate(position.maturity)}</strong>
-                </div>
-                <div className="holding-metric">
-                  <span>
-                    {position.side === "borrow"
-                      ? `${deployment.collateralSymbol} collateral`
-                      : "Redeemable"}
-                  </span>
-                  <strong>
-                    {position.side === "borrow"
-                      ? `${formatUnits(position.collateral, deployment.collateralDecimals)} ${deployment.collateralSymbol}`
-                      : `${display(position.redeemable, deployment.loanDecimals, true)} ${deployment.loanSymbol}`}
-                  </strong>
-                </div>
-                <div className="holding-actions">
-                  {position.side === "borrow" ? (
-                    <Button
-                      variant="outline"
-                      disabled={
-                        !!busy || (!position.debt && !position.collateral)
-                      }
-                      onClick={() =>
-                        onAction(
-                          position.id,
-                          position.debt ? "repay" : "withdraw",
-                        )
-                      }
-                    >
-                      {position.debt
-                        ? "Repay"
-                        : position.collateral
-                          ? "Release"
-                          : "Closed"}
-                    </Button>
-                  ) : (
-                    <Button
-                      variant="outline"
-                      disabled={!!busy || !position.redeemable}
-                      onClick={() => onAction(position.id, "redeem")}
-                    >
-                      Redeem
-                    </Button>
-                  )}
-                </div>
-              </article>
+              <PositionRow
+                key={position.id}
+                {...{ deployment, position, busy, onAction }}
+              />
             ))}
           </div>
         ) : (

@@ -205,6 +205,9 @@ importers:
       '@base-ui/react':
         specifier: 1.9.0
         version: 1.9.0(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@morpho-org/blue-sdk':
+        specifier: 8.8.0
+        version: 8.8.0(@morpho-org/morpho-ts@4.10.0)(viem@2.58.10(bufferutil@4.2.0)(typescript@5.9.3)(utf-8-validate@5.0.10)(zod@4.6.7))
       '@rainbow-me/rainbowkit':
         specifier: 2.2.11
         version: 2.2.11(@tanstack/react-query@5.108.7(@types/react@19.3.3)(react@19.3.1))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@5.9.3)(viem@2.58.10(bufferutil@4.2.0)(typescript@5.9.3)(utf-8-validate@5.0.10)(zod@4.6.7))(wagmi@2.19.5(@tanstack/query-core@5.108.7)(@tanstack/react-query@5.108.7(@types/react@19.3.3)(react@19.3.1))(@types/react@19.3.3)(bufferutil@4.2.0)(debug@4.4.3)(react@19.3.1)(typescript@5.9.3)(utf-8-validate@5.0.10)(viem@2.58.10(bufferutil@4.2.0)(typescript@5.9.3)(utf-8-validate@5.0.10)(zod@4.6.7))(zod@4.6.7))
@@ -542,6 +545,15 @@ packages:
   '@metamask/utils@9.3.0':
     resolution: {integrity: sha512-w8CVbdkDrVXFJbfBSlDfafDR6BAkpDmv1bC1UJVCoVny5tW2RKAdn9i68Xf7asYT4TnUhl/hN4zfUiKQq9II4g==}
     engines: {node: '>=16.0.0'}
+
+  '@morpho-org/blue-sdk@8.8.0':
+    resolution: {integrity: sha512-pXfjAIr6KMwh/CPXvBmoB8jWwyTbNQXgfjOjFxE/1P1sJ/Xxo0Zcs+yf/65JKXMAQxhvaHZ+Jn+Msgo2xgfeOQ==}
+    peerDependencies:
+      '@morpho-org/morpho-ts': ^4.6.0-next.2
+      viem: ^2.0.0
+
+  '@morpho-org/morpho-ts@4.10.0':
+    resolution: {integrity: sha512-m8Zo/NN8PK9vtuELVRPD2gGuLimgvhVDK3r1Jq5Pfwj4Ev6ww0r/+Wkruw6eF8330hivlHyMxCQx2pQ8oqe7Eg==}
 
   '@noble/ciphers@1.2.1':
     resolution: {integrity: sha512-rONPWMC7PeExE077uLE4oqWrZ1IvAfz3oH9LibVAcVCopJiA9R62uavnbEzdkVmJYI6M6Zgkbeb07+tWjlq2XA==}
@@ -3725,6 +3737,16 @@ snapshots:
       uuid: 11.1.1
     transitivePeerDependencies:
       - supports-color
+
+  '@morpho-org/blue-sdk@8.8.0(@morpho-org/morpho-ts@4.10.0)(viem@2.58.10(bufferutil@4.2.0)(typescript@5.9.3)(utf-8-validate@5.0.10)(zod@4.6.7))':
+    dependencies:
+      '@morpho-org/morpho-ts': 4.10.0
+      '@noble/hashes': 2.5.1
+      viem: 2.58.10(bufferutil@4.2.0)(typescript@5.9.3)(utf-8-validate@5.0.10)(zod@4.6.7)
+
+  '@morpho-org/morpho-ts@4.10.0':
+    dependencies:
+      '@noble/hashes': 2.5.1
 
   '@noble/ciphers@1.2.1': {}
 

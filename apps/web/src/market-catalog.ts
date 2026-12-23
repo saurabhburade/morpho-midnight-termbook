@@ -1,6 +1,7 @@
 import { formatUnits } from "viem";
 import { WAD } from "../../../packages/sdk/src/quote.ts";
 import { readMorpho, readMorphoPages } from "./morpho-api";
+import { BLUE_MARKETS_QUERY } from "../../../packages/sdk/src/morpho-graphql.ts";
 
 type CatalogMarket = {
   total_units?: string;
@@ -56,18 +57,6 @@ type BlueRow = {
   } | null;
 };
 
-const blueQuery = `query BlueMarkets($chain: Int!, $skip: Int!) {
-  markets(first: 500, skip: $skip, where: {chainId_in: [$chain], listed: true}) {
-    pageInfo { countTotal }
-    items {
-      marketId listed lltv
-      loanAsset { address symbol name decimals price {usd} }
-      collateralAsset { address symbol name decimals price {usd} }
-      state { liquidityAssetsUsd collateralAssetsUsd }
-    }
-  }
-}`;
-
 const percent = new Intl.NumberFormat("en-US", {
   style: "percent",
   maximumFractionDigits: 3,
@@ -80,11 +69,11 @@ export async function listBlueMarkets(
   const markets: BlueMarket[] = [];
   let skip = 0;
   for (;;) {
-    const response = await fetch("https://api.morpho.org/graphql", {
+    const response = await fetch("/api/morpho/graphql", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        query: blueQuery,
+        query: BLUE_MARKETS_QUERY,
         variables: { chain: chainId, skip },
       }),
       signal,
@@ -251,7 +240,7 @@ export async function readLastFillPrice(marketId: string, signal: AbortSignal) {
 }
 
 export function marketPriceLabel(price: bigint | null | undefined) {
-  if (price == null) return "—";
+  if (price == null) return "0.00";
   // Keep enough precision to distinguish nearby ticks at low prices.
   const formatted = Number(formatUnits(price, 18));
   return formatted === 0 || Math.abs(formatted) >= 0.001

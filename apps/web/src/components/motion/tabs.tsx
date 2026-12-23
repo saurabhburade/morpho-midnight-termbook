@@ -518,6 +518,7 @@ export function TabsTrigger({
   children,
   className,
   indicatorClassName,
+  animateIndicator = true,
   onClick,
   ...props
 }: {
@@ -525,6 +526,8 @@ export function TabsTrigger({
   /** An icon before the label, such as a Lucide icon element. */
   icon?: ReactNode;
   indicatorClassName?: string;
+  /** Disable shared layout projection inside a container that changes height. */
+  animateIndicator?: boolean;
 } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "value">) {
   const {
     value: current,
@@ -587,8 +590,8 @@ export function TabsTrigger({
         {content}
         {active ? (
         <motion.span
-          layoutId={layoutId}
-          layout
+          layoutId={animateIndicator ? layoutId : undefined}
+          layout={animateIndicator}
           className={cn(
             "absolute bottom-0 left-0 right-0 h-px bg-primary",
             indicatorClassName,

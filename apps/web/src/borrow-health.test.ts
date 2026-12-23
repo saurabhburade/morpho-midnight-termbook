@@ -54,20 +54,20 @@ describe("borrow health factor", () => {
   });
 });
 
-it("rounds the maximum LTV down to preserve 1.05 HF at maturity", () => {
+it("rounds the maximum LTV down to preserve 1.1 HF at maturity", () => {
   const lltv = (86n * WAD) / 100n;
   const bps = BigInt(maxBorrowBps(lltv));
-  expect(bps).toBe(8190n);
-  expect(lltv * 10000n * 100n).toBeGreaterThanOrEqual(bps * WAD * 105n);
-  expect(lltv * 10000n * 100n).toBeLessThan((bps + 1n) * WAD * 105n);
+  expect(bps).toBe(7818n);
+  expect(lltv * 10000n * 100n).toBeGreaterThanOrEqual(bps * WAD * 110n);
+  expect(lltv * 10000n * 100n).toBeLessThan((bps + 1n) * WAD * 110n);
   expect(maxBorrowBps(0n)).toBe(0);
 });
 
 describe("Blue market defaults", () => {
   it.each([
-    [86, 80, 7619],
-    [80, 86, 7619],
-    [86, 86, 8190],
+    [86, 80, 7272],
+    [80, 86, 7272],
+    [86, 86, 7818],
     [86, 0, 0],
   ])(
     "uses the tighter limit with Midnight %i and Blue %i",
@@ -97,6 +97,6 @@ describe("Blue market defaults", () => {
         ...book,
         collateralPricing: pricing,
       }),
-    ).toBeGreaterThanOrEqual(1.05);
+    ).toBeGreaterThanOrEqual(1.1);
   });
 });

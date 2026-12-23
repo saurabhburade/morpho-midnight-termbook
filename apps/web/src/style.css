@@ -129,6 +129,13 @@ h3 {
   font-size: 0.94rem;
   font-weight: var(--weight-semibold);
 }
+[data-slot="toast-title"] {
+  font-size: var(--text-body);
+  line-height: 1rem;
+  font-weight: var(--weight-medium);
+  letter-spacing: normal;
+  text-wrap: pretty;
+}
 .muted {
   color: var(--muted-foreground);
 }

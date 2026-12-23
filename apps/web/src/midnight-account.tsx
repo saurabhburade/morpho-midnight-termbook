@@ -31,18 +31,10 @@ type Position = {
   credit: string;
   collaterals: { token: string; amount: string }[];
 };
-type Trade = {
-  id: string;
-  event_type: string;
-  created_at: number;
-  tx_hash: string;
-  data: { assets: string; units: string; maker: string };
-};
 const views = [
   ["quotes", "Market quotes"],
   ["mine", "My quotes"],
   ["positions", "My positions"],
-  ["activity", "Activity"],
 ];
 async function rows<T>(
   route: string,
@@ -113,23 +105,9 @@ export function MidnightAccount({
         : skipToken,
     retry: false,
   });
-  const activity = useQuery({
-    queryKey: ["midnight-activity", id],
-    queryFn:
-      id && view === "activity"
-        ? ({ signal }) =>
-            rows<Trade>(
-              `markets/${id}/transactions`,
-              { event_types: "lend,borrow", limit: "50" },
-              signal,
-            )
-        : skipToken,
-    retry: false,
-  });
   const money = (raw: string | bigint) =>
-    pair ? assetLabel(raw, pair.loan.decimals) : "—";
-  const query =
-    view === "positions" ? positions : view === "activity" ? activity : offers;
+    pair ? assetLabel(raw, pair.loan.decimals) : "0.00";
+  const query = view === "positions" ? positions : offers;
   const status = !id
     ? "No active Midnight market."
     : !address && (view === "mine" || view === "positions")
@@ -145,16 +123,14 @@ export function MidnightAccount({
           "Debt",
           pair ? `${pair.collateral.symbol} collateral` : "Collateral",
         ]
-      : view === "activity"
-        ? ["Time", "Side", "Principal", "Units", "Maker", "Transaction"]
-        : [
-            "Side",
-            "Fixed APR",
-            pair ? `Available (${pair.loan.symbol})` : "Available",
-            "Tick",
-            "Expires",
-            "Maker",
-          ];
+      : [
+          "Side",
+          "Fixed APR",
+          pair ? `Available (${pair.loan.symbol})` : "Available",
+          "Tick",
+          "Expires",
+          "Maker",
+        ];
   const entries = !pair
     ? undefined
     : view === "positions"
@@ -173,68 +149,46 @@ export function MidnightAccount({
               ),
             ],
           }))
-      : view === "activity"
-        ? activity.data?.map((t) => ({
-            key: t.id,
-            cells: [
-              new Date(t.created_at * 1000).toLocaleString(),
-              t.event_type,
-              money(t.data.assets),
-              money(t.data.units),
-              short(t.data.maker),
-              <a
-                key={t.tx_hash}
-                href={`https://${pair.chainId === 1 ? "etherscan.io" : "basescan.org"}/tx/${t.tx_hash}`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                {short(t.tx_hash)}
-              </a>,
-            ],
-          }))
-        : offers.data
-            ?.filter(
-              (row) =>
-                row.market_id === id &&
-                (view !== "mine" ||
-                  row.offer.maker.toLowerCase() === address?.toLowerCase()),
-            )
-            .map(({ offer, units }) => {
-              const level = (offer.buy ? book?.bids : book?.asks)?.find(
-                (l) => l.tick === offer.tick,
-              );
-              const price = BigInt(level?.price ?? 0);
-              const available = money((BigInt(units) * price) / WAD);
-              return {
-                key: `${offer.maker}-${offer.group}-${offer.tick}-${offer.buy}`,
-                cells: [
-                  <button
-                    key={offer.maker}
-                    type="button"
-                    disabled={!price}
-                    className={offer.buy ? "bid-text" : "ask-text"}
-                    title="Preview this amount at market prices"
-                    onClick={() =>
-                      select({
-                        side: offer.buy ? "borrow" : "lend",
-                        type: "market",
-                        value: available,
-                      })
-                    }
-                  >
-                    {offer.buy ? "Lend bid" : "Borrow ask"}
-                  </button>,
-                  rateLabel(fixedApr(price, seconds)),
-                  price ? available : "—",
-                  offer.tick,
-                  expiresIn(
-                    String(offer.expiry),
-                    Math.floor(Date.now() / 1000),
-                  ),
-                  short(offer.maker),
-                ],
-              };
-            });
+      : offers.data
+          ?.filter(
+            (row) =>
+              row.market_id === id &&
+              (view !== "mine" ||
+                row.offer.maker.toLowerCase() === address?.toLowerCase()),
+          )
+          .map(({ offer, units }) => {
+            const level = (offer.buy ? book?.bids : book?.asks)?.find(
+              (l) => l.tick === offer.tick,
+            );
+            const price = BigInt(level?.price ?? 0);
+            const available = money((BigInt(units) * price) / WAD);
+            return {
+              key: `${offer.maker}-${offer.group}-${offer.tick}-${offer.buy}`,
+              cells: [
+                <button
+                  key={offer.maker}
+                  type="button"
+                  disabled={!price}
+                  className={offer.buy ? "bid-text" : "ask-text"}
+                  title="Preview this amount at market prices"
+                  onClick={() =>
+                    select({
+                      side: offer.buy ? "borrow" : "lend",
+                      type: "market",
+                      value: available,
+                    })
+                  }
+                >
+                  {offer.buy ? "Lend bid" : "Borrow ask"}
+                </button>,
+                rateLabel(fixedApr(price, seconds)),
+                price ? available : "0.00",
+                offer.tick,
+                expiresIn(String(offer.expiry), Math.floor(Date.now() / 1000)),
+                short(offer.maker),
+              ],
+            };
+          });
   return (
     <Tabs
       variant="underline"

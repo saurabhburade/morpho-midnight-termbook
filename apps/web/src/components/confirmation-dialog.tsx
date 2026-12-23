@@ -5,13 +5,44 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { MotionButton as Button } from "@/components/ui/motion-button";
 import { Dialog } from "@/components/ui/dialog";
 import {
-  ModalBody,
   ModalContent,
   ModalFooter,
   ModalHeader,
 } from "@/components/modal-layout";
 import { MorphingText } from "./morphing-text";
 import { cn } from "@/lib/utils";
+
+function ConfirmationBody({ children }: { children: ReactNode }) {
+  const reducedMotion = useReducedMotion();
+  const contentRef = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState<number>();
+
+  useLayoutEffect(() => {
+    const content = contentRef.current;
+    if (!content) return;
+    // Layout height is unaffected by the popup's opening scale animation.
+    // getBoundingClientRect would capture the scaled height and clip padding.
+    const measure = () => setHeight(content.offsetHeight);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <motion.div
+      className="modal-body"
+      initial={false}
+      animate={{ height: reducedMotion ? "auto" : (height ?? "auto") }}
+      transition={{ duration: reducedMotion ? 0 : 0.25, ease: "easeOut" }}
+    >
+      <div ref={contentRef} className="flow-root">
+        {children}
+      </div>
+    </motion.div>
+  );
+}
 
 function ConfirmationStatus({ children }: { children: ReactNode }) {
   const reducedMotion = useReducedMotion();
@@ -21,8 +52,7 @@ function ConfirmationStatus({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
     const content = contentRef.current;
     if (!content) return;
-    const measure = () =>
-      setHeight(Math.ceil(content.getBoundingClientRect().height));
+    const measure = () => setHeight(content.offsetHeight);
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
@@ -95,7 +125,7 @@ export function ConfirmationDialog({
           closeLabel="Close review"
           closeDisabled={busy}
         />
-        <ModalBody>{children}</ModalBody>
+        <ConfirmationBody>{children}</ConfirmationBody>
         <AnimatePresence initial={false}>
           {status ? (
             <ConfirmationStatus key="status">{status}</ConfirmationStatus>

@@ -8,7 +8,7 @@ import { MotionButton as Button } from "@/components/ui/motion-button";
 import { OrderTicket, TicketAmount } from "./order-ticket";
 import { MaturityDetails } from "./maturity-details";
 import { TenorControl } from "./tenor-control";
-import { maxBorrowBps } from "./borrow-health";
+import { MIN_BORROW_HEALTH_FACTOR, maxBorrowBps } from "./borrow-health";
 import { amount, display, rollingMaturity, DAY, type Side } from "./market";
 import type { BlueMarket, MidnightTerm } from "./market-catalog";
 import { marketBorrowEstimate, quoteEstimate } from "./quote-estimate";
@@ -145,7 +145,7 @@ export function MidnightTicket({
             : borrowing && !limit && estimate && !collateralValue
               ? "Enter collateral with an available USD price."
               : borrowing && !limit && ltv > maxBps / 100
-                ? "Reduce the amount to keep estimated health factor at least 1.05."
+                ? `Reduce the amount to keep estimated health factor at least ${MIN_BORROW_HEALTH_FACTOR}.`
                 : null;
   const note =
     pending || review || (loadingBook && !limit)
@@ -170,12 +170,12 @@ export function MidnightTicket({
       {borrowing && limit ? (
         <div>
           <dt title="Estimated from token USD prices and the lower of the Blue and Midnight LLTVs">
-            Est. collateral · HF 1.05
+            Est. collateral · HF {MIN_BORROW_HEALTH_FACTOR}
           </dt>
           <dd>
             {requiredCollateral
               ? `${requiredCollateral} ${collateral?.symbol ?? ""}`
-              : "—"}
+              : "0.00"}
           </dd>
         </div>
       ) : null}
@@ -228,7 +228,13 @@ export function MidnightTicket({
                   inputMode="decimal"
                   value={rate}
                   placeholder="0.00"
-                  onChange={(event) => setRate(event.target.value)}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    if (/^\d*(\.\d{0,2})?$/.test(value)) setRate(value);
+                  }}
+                  onBlur={() => {
+                    if (/\d/.test(rate)) setRate(Number(rate).toFixed(2));
+                  }}
                 />
               </label>
             ) : null}
@@ -236,7 +242,9 @@ export function MidnightTicket({
           {borrowing && !limit ? (
             <div className="ticket-ltv">
               <div className="ticket-ltv-heading">
-                <span title="Estimated from token USD prices at maturity debt, minimum HF 1.05">
+                <span
+                  title={`Estimated from token USD prices at maturity debt, minimum HF ${MIN_BORROW_HEALTH_FACTOR}`}
+                >
                   Est. LTV
                 </span>
                 <output>

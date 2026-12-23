@@ -19,6 +19,7 @@ import { type BlueMarket, pairKey, readMarketBook } from "./market-catalog";
 import { navigateMarket, midnightCatalog } from "./market-route";
 import { MarketPicker } from "./market-picker";
 import { MarketLineChart } from "./market-line-chart";
+import { MarketParameters } from "./market-parameters";
 
 function PublicBookLevels({
   levels,
@@ -80,7 +81,7 @@ function PublicBookLevels({
               } as CSSProperties
             }
           >
-            <strong>{rateLabel(level.apy)}</strong>
+            <strong>{rateLabel(level.apr)}</strong>
             <BookAmount value={level.assets} decimals={decimals} fixed />
             <BookAmount value={level.total} decimals={decimals} fixed />
           </button>
@@ -100,9 +101,11 @@ export function TradingMarket({
   loading = false,
   disabled,
   forkMetrics,
+  forkLiquidity,
   forkChart,
   forkFooter,
-  children,
+  forkBook,
+  forkTicket,
 }: {
   chainId: number;
   network: string;
@@ -111,13 +114,15 @@ export function TradingMarket({
   loading?: boolean;
   disabled?: boolean;
   forkMetrics?: ReactNode;
+  forkLiquidity?: ReactNode;
   forkChart?: ReactNode;
   forkFooter?: ReactNode;
-  children?: ReactNode;
+  forkBook?: ReactNode;
+  forkTicket?: ReactNode;
 }) {
   const midnight = useQuery({
     ...midnightCatalog(chainId),
-    enabled: !!selected,
+    enabled: !!selected && !deployment,
     refetchInterval: 60000,
   });
   const match =
@@ -158,222 +163,244 @@ export function TradingMarket({
   const bids = depthRows(book.data?.bids ?? [], seconds);
   const asks = depthRows(book.data?.asks ?? [], seconds);
   const total = (bids.at(-1)?.total ?? 0n) + (asks.at(-1)?.total ?? 0n);
-  const bid = bids[0]?.apy,
-    ask = asks[0]?.apy;
+  const bid = bids[0]?.apr,
+    ask = asks[0]?.apr;
   const spread = bid != null && ask != null ? bid - ask : null;
-  const publicView = loading || !!selected;
-  const pending = loading || (!!selected && midnight.isPending);
+  const publicView = loading || (!!selected && !deployment);
+  const pending = loading || (publicView && midnight.isPending);
   const loadingBook = pending || book.isLoading;
-  const bookStatus = book.isError ? "Market order book unavailable." : "";
+  const bookStatus = book.isError ? "Market Loan Book unavailable." : "";
 
-  return (
-    <div className="terminal" aria-busy={pending || undefined}>
-      <div
-        className={
-          publicView || forkChart ? "terminal-grid fork-market-grid" : undefined
-        }
-      >
-        <div className="terminal-market">
-          <header className="market-strip">
-            {loading ? (
-              <div className="market-picker-trigger" aria-hidden="true">
-                <span className="market-picker-trigger-copy market-pair-placeholder">
-                  <span className="market-picker-trigger-pair">
-                    <span className="market-token-pair">
-                      <span className="market-placeholder token-icon" />
-                      <span className="market-placeholder token-icon" />
-                    </span>
-                    <span className="market-placeholder" />
-                  </span>
-                  <span>
-                    <span className="market-placeholder" />
-                  </span>
-                </span>
-              </div>
-            ) : (
-              <MarketPicker
-                chainId={chainId}
-                network={network}
-                selectedId={selected?.id}
-                loanToken={selected?.loanToken ?? deployment?.loanToken}
-                collateralToken={
-                  selected?.collateralToken ?? deployment?.wrappedCollateral
-                }
-                lltv={selected?.lltv}
-                loan={loan}
-                collateral={collateral}
-                maturity={market?.maturity}
-                disabled={disabled}
-                onSelectFork={selected ? () => navigateMarket() : undefined}
-              />
-            )}
-            {pending || market || forkMetrics ? (
-              <dl className="market-metrics">
-                {publicView ? (
-                  <>
-                    <div>
-                      <dt>Best borrow APR</dt>
-                      <dd>
-                        {loadingBook ? (
-                          <span className="market-placeholder" />
-                        ) : (
-                          rateLabel(bids[0]?.apr ?? null)
-                        )}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>Best lend APR</dt>
-                      <dd>
-                        {loadingBook ? (
-                          <span className="market-placeholder" />
-                        ) : (
-                          rateLabel(asks[0]?.apr ?? null)
-                        )}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>Quoted liquidity</dt>
-                      <dd>
-                        {loadingBook ? (
-                          <span className="market-placeholder" />
-                        ) : book.data && selected ? (
-                          compact(
-                            Number(formatUnits(total, selected.loan.decimals)),
-                          )
-                        ) : (
-                          "—"
-                        )}{" "}
-                        {!loadingBook && <span>{loan}</span>}
-                      </dd>
-                    </div>
-                  </>
-                ) : (
-                  forkMetrics
-                )}
-              </dl>
-            ) : null}
-          </header>
-          {pending || market ? (
-            <MarketLineChart market={market} />
-          ) : selected ? (
-            <div className="book-empty holdings-empty" role="status">
-              <strong>
-                {midnight.isError
-                  ? "Midnight markets unavailable."
-                  : "No active Midnight market for this pair."}
-              </strong>
-              <span>
-                Blue market · {short(selected.id)} · {selected.lltv} LLTV
+  const marketHeader = (
+    <header className="market-strip">
+      {loading ? (
+        <div className="market-picker-trigger" aria-hidden="true">
+          <span className="market-picker-trigger-copy market-pair-placeholder">
+            <span className="market-picker-trigger-pair">
+              <span className="market-token-pair">
+                <span className="market-placeholder token-icon" />
+                <span className="market-placeholder token-icon" />
               </span>
-            </div>
-          ) : (
-            forkChart
-          )}
+              <span className="market-placeholder" />
+            </span>
+            <span>
+              <span className="market-placeholder" />
+            </span>
+          </span>
         </div>
-        {publicView ? (
-          <section
-            key={marketId}
-            className="terminal-book public-market-book"
-            aria-labelledby="public-book-title"
-          >
-            <header className="terminal-section-heading book-heading">
-              <div className="book-heading-summary">
-                <h2 id="public-book-title">Order book</h2>
-                <div className="book-liquidity-legend">
-                  <span className="book-side-label book-lend">
-                    Lend liquidity
-                  </span>
-                  <span className="book-side-label book-borrow">
-                    Borrow liquidity
-                  </span>
-                </div>
-              </div>
-              <span
-                className="book-heading-status"
-                role="status"
-                title={bookStatus}
-              >
-                {bookStatus}
-              </span>
-              <button
-                type="button"
-                className="icon-button"
-                aria-label="Refresh order book"
-                onClick={() =>
-                  marketId ? void book.refetch() : void midnight.refetch()
-                }
-                disabled={pending || book.isFetching}
-              >
-                <RefreshCw size={16} aria-hidden="true" />
-              </button>
-            </header>
-            <div className="book-content">
-              <div className="book-columns">
-                <span>APY</span>
-                <span>Size {loan && `(${loan})`}</span>
-                <span>Total {loan && `(${loan})`}</span>
-              </div>
-              <PublicBookLevels
-                side="ask"
-                levels={asks}
-                select={change}
-                decimals={decimals}
-                loading={loadingBook}
-                showEmpty={!!book.data}
-              />
-              <div className="book-divider">
-                <strong>
+      ) : (
+        <MarketPicker
+          chainId={chainId}
+          network={network}
+          selectedId={selected?.id}
+          loanToken={selected?.loanToken ?? deployment?.loanToken}
+          collateralToken={
+            selected?.collateralToken ?? deployment?.wrappedCollateral
+          }
+          lltv={selected?.lltv}
+          loan={loan}
+          collateral={collateral}
+          maturity={market?.maturity}
+          disabled={disabled}
+          onSelectFork={selected ? () => navigateMarket() : undefined}
+        />
+      )}
+      {pending || market || forkMetrics ? (
+        <dl className="market-metrics">
+          {publicView ? (
+            <>
+              <div>
+                <dt>Best borrow APR</dt>
+                <dd>
                   {loadingBook ? (
                     <span className="market-placeholder" />
                   ) : (
-                    rateLabel(spread)
+                    rateLabel(bids[0]?.apr ?? null)
                   )}
-                </strong>
-                <span>Spread</span>
+                </dd>
               </div>
-              <PublicBookLevels
-                side="bid"
-                levels={bids}
-                select={change}
-                decimals={decimals}
-                loading={loadingBook}
-                showEmpty={!!book.data}
-              />
-            </div>
-          </section>
-        ) : (
-          children
-        )}
+              <div>
+                <dt>Best lend APR</dt>
+                <dd>
+                  {loadingBook ? (
+                    <span className="market-placeholder" />
+                  ) : (
+                    rateLabel(asks[0]?.apr ?? null)
+                  )}
+                </dd>
+              </div>
+            </>
+          ) : (
+            forkMetrics
+          )}
+        </dl>
+      ) : null}
+      <MarketParameters
+        selected={selected}
+        deployment={deployment}
+        loading={loading}
+      >
         {publicView ? (
-          <>
-            <MidnightTicket
-              pair={selected}
-              pending={pending}
-              market={market}
-              tenor={tenor}
-              onTerm={setTenor}
-              draft={draft}
-              change={change}
-              seconds={seconds}
-              loadingBook={loadingBook}
-              bookStatus={bookStatus}
-              top={
-                book.isError
-                  ? undefined
-                  : (draft.side === "borrow" ? bids : asks)[0]?.price
-              }
-            />
-            <MidnightAccount
-              pair={selected}
-              pending={pending}
-              id={marketId}
-              book={book.data}
-              seconds={seconds}
-              select={change}
-            />
-          </>
+          <div>
+            <dt>Quoted liquidity</dt>
+            <dd>
+              {loadingBook ? (
+                <span className="market-placeholder" />
+              ) : book.data && selected ? (
+                compact(Number(formatUnits(total, selected.loan.decimals)))
+              ) : (
+                "0.00"
+              )}{" "}
+              {!loadingBook && <span>{loan}</span>}
+            </dd>
+          </div>
         ) : (
-          forkFooter
+          forkLiquidity
+        )}
+      </MarketParameters>
+    </header>
+  );
+  const marketChart =
+    forkChart ??
+    (pending || market ? (
+      <MarketLineChart market={market} />
+    ) : selected ? (
+      <div className="book-empty holdings-empty" role="status">
+        <strong>
+          {midnight.isError
+            ? "Midnight markets unavailable."
+            : "No active Midnight market for this pair."}
+        </strong>
+        <span>
+          Blue market · {short(selected.id)} · {selected.lltv} LLTV
+        </span>
+      </div>
+    ) : null);
+  const marketBook = publicView ? (
+    <section
+      key={marketId}
+      className="terminal-book public-market-book"
+      aria-labelledby="public-book-title"
+    >
+      <header className="terminal-section-heading book-heading">
+        <div className="book-heading-summary">
+          <h2 id="public-book-title">Loan Book</h2>
+          <div className="book-liquidity-legend">
+            <span className="book-side-label book-lend">Lend liquidity</span>
+            <span className="book-side-label book-borrow">
+              Borrow liquidity
+            </span>
+          </div>
+        </div>
+        <span className="book-heading-status" role="status" title={bookStatus}>
+          {bookStatus}
+        </span>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="Refresh Loan Book"
+          onClick={() =>
+            marketId ? void book.refetch() : void midnight.refetch()
+          }
+          disabled={pending || book.isFetching}
+        >
+          <RefreshCw size={16} aria-hidden="true" />
+        </button>
+      </header>
+      <div className="book-content">
+        <div className="book-columns">
+          <span>APR</span>
+          <span>Size {loan && `(${loan})`}</span>
+          <span>Total {loan && `(${loan})`}</span>
+        </div>
+        <PublicBookLevels
+          side="ask"
+          levels={asks}
+          select={change}
+          decimals={decimals}
+          loading={loadingBook}
+          showEmpty={!!book.data}
+        />
+        <div className="book-divider">
+          <strong>
+            {loadingBook ? (
+              <span className="market-placeholder" />
+            ) : (
+              rateLabel(spread)
+            )}
+          </strong>
+          <span>Spread</span>
+        </div>
+        <PublicBookLevels
+          side="bid"
+          levels={bids}
+          select={change}
+          decimals={decimals}
+          loading={loadingBook}
+          showEmpty={!!book.data}
+        />
+      </div>
+    </section>
+  ) : (
+    forkBook
+  );
+  const ticket = publicView ? (
+    <MidnightTicket
+      pair={selected}
+      pending={pending}
+      market={market}
+      tenor={tenor}
+      onTerm={setTenor}
+      draft={draft}
+      change={change}
+      seconds={seconds}
+      loadingBook={loadingBook}
+      bookStatus={bookStatus}
+      top={
+        book.isError
+          ? undefined
+          : (draft.side === "borrow" ? bids : asks)[0]?.price
+      }
+    />
+  ) : (
+    forkTicket
+  );
+  const accountPanel = publicView ? (
+    <MidnightAccount
+      pair={selected}
+      pending={pending}
+      id={marketId}
+      book={book.data}
+      seconds={seconds}
+      select={change}
+    />
+  ) : (
+    forkFooter
+  );
+  return (
+    <div className="terminal" aria-busy={pending || undefined}>
+      <div className="market-terminal-layout">
+        <div className="market-terminal-main">
+          <div className="market-terminal-surface">
+            <div className="market-terminal-body">
+              <div className="terminal-market">
+                {marketHeader}
+                {marketChart}
+              </div>
+              {marketBook}
+            </div>
+          </div>
+          {accountPanel && (
+            <div className="market-terminal-account">{accountPanel}</div>
+          )}
+        </div>
+        {ticket && (
+          <aside
+            className="market-terminal-sidebar"
+            aria-label="Borrow and lend"
+          >
+            {ticket}
+          </aside>
         )}
       </div>
     </div>

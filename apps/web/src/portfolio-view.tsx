@@ -1,0 +1,610 @@
+import { walletQuotes } from "./wallet-quotes";
+import { getHealthFactorColor } from "./borrow-health";
+import { PositionsTable, QuotesTable } from "./account-tables";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { toast } from "@/components/ui/toast";
+import { base, mainnet } from "viem/chains";
+import { Skeleton } from "@/components/ui/skeleton";
+import { PortfolioTableSkeleton } from "./portfolio-loading";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { AssetFilter } from "./asset-filter";
+import {
+  portfolioAssetOptions,
+  cumulativeHealth,
+  openQuoteCounts,
+} from "./portfolio";
+import {
+  positionAssets,
+  readPositionPrices,
+  PRICE_CACHE_MS,
+} from "./portfolio-prices";
+import { portfolioUsd, usdLabel } from "./portfolio";
+import { useEffect, useId, useState } from "react";
+import { motion, useReducedMotion } from "motion/react";
+import { Check, Copy, ExternalLink, Info, RefreshCw } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import type { Address } from "viem";
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "@/components/motion/tabs";
+import { MotionButton as Button } from "@/components/ui/motion-button";
+import { InlineNotice } from "@/components/inline-notice";
+
+import { type Book, type Deployment, type QuoteRow, request } from "./market";
+import type { Holding, PositionAction } from "./account-view";
+import {
+  portfolioPositions,
+  type PositionSort,
+  portfolioQuotes,
+  matchesAssets,
+  type QuoteSort,
+} from "./portfolio";
+
+export function PortfolioView({
+  deployment,
+  account,
+  refreshKey,
+  busy,
+  onRefresh,
+  onConnect,
+  onQuoteAction,
+  onPositionAction,
+}: {
+  deployment: Deployment;
+  account: Address | null;
+  refreshKey: number;
+  busy: string;
+  onRefresh: () => void;
+  onConnect: () => void;
+  onQuoteAction: (
+    profile: Deployment,
+    row: QuoteRow,
+    operation: "cancel" | "withdraw-blue",
+  ) => void;
+  onPositionAction: (
+    profile: Deployment,
+    holding: Holding,
+    operation: PositionAction,
+  ) => void;
+}) {
+  const [tab, setTab] = useState("positions");
+  const [loanFilter, setLoanFilter] = useState<string[]>([]);
+  const [collateralFilter, setCollateralFilter] = useState<string[]>([]);
+  const [quoteSort, setQuoteSort] = useState<QuoteSort>("created");
+  const [positionSort, setPositionSort] = useState<PositionSort>("maturity");
+  const portfolio = useQuery({
+    queryKey: ["portfolio", deployment.chainId, account, refreshKey],
+    enabled: !!account,
+    queryFn: async ({ signal }) => {
+      const wallet = account;
+      if (!wallet) return [];
+      const profiles = await request<Deployment[]>("/deployments", { signal });
+      return Promise.all(
+        profiles
+          .filter((p) => p.chainId === deployment.chainId)
+          .map(async (profile) => {
+            type WireHolding = Omit<
+              Holding,
+              "debt" | "credit" | "collateral" | "redeemable"
+            > &
+              Record<"debt" | "credit" | "collateral" | "redeemable", string>;
+            const [rows, books] = await Promise.all([
+              request<WireHolding[]>(
+                `/positions?deployment=${encodeURIComponent(profile.id)}&wallet=${account}`,
+                { signal },
+              ),
+              Promise.all(
+                profile.tenors.map((tenor) =>
+                  request<Book>(
+                    `/book?tenor=${tenor}&deployment=${encodeURIComponent(profile.id)}`,
+                    { signal },
+                  ),
+                ),
+              ),
+            ]);
+            return {
+              profile,
+              positions: rows.map((p) => ({
+                ...p,
+                debt: BigInt(p.debt),
+                credit: BigInt(p.credit),
+                collateral: BigInt(p.collateral),
+                redeemable: BigInt(p.redeemable),
+              })),
+              book: books[0] ?? null,
+              quotes: walletQuotes(books, wallet),
+            };
+          }),
+      );
+    },
+    placeholderData: (previous, query) =>
+      query?.queryKey[1] === deployment.chainId && query.queryKey[2] === account
+        ? previous
+        : undefined,
+    refetchInterval: 30_000,
+    retry: false,
+  });
+  const groups = portfolio.data ?? [];
+  const positionsLoading = !!account && portfolio.isFetching;
+  const initialLoading = !!account && portfolio.isPending;
+  const filters = { loan: loanFilter, collateral: collateralFilter };
+  const positionRows = portfolioPositions(groups, positionSort).filter((row) =>
+    matchesAssets(row.profile, filters),
+  );
+  const quoteRows = portfolioQuotes(groups, filters, quoteSort);
+  const allPositionRows = portfolioPositions(groups);
+  const assets = positionAssets(allPositionRows);
+  const pricing = useQuery({
+    queryKey: ["position-usd-prices", assets.map((a) => a.selector).join(",")],
+    enabled: assets.length > 0,
+    queryFn: ({ signal }) => readPositionPrices(assets, signal),
+    staleTime: PRICE_CACHE_MS,
+    refetchInterval: PRICE_CACHE_MS,
+    retry: false,
+  });
+  const prices =
+    !pricing.isError && Date.now() - pricing.dataUpdatedAt <= PRICE_CACHE_MS
+      ? (pricing.data ?? new Map())
+      : new Map();
+  const dollars = portfolioUsd(allPositionRows, prices);
+  const valuationLoading =
+    initialLoading ||
+    (!!account && assets.length > 0 && pricing.isPending && pricing.isFetching);
+  const health = cumulativeHealth(groups, prices);
+  const counts = openQuoteCounts(groups);
+  const ready = !!account && !portfolio.isPending && !portfolio.isError;
+  const healthExplanation =
+    "Informational aggregate: total oracle-derived borrowing capacity in USD divided by total debt in USD. Each market liquidates independently; collateral cannot offset debt in another market.";
+  const [healthTipOpen, setHealthTipOpen] = useState(false);
+  const healthTipId = useId();
+  const [copiedAddress, setCopiedAddress] = useState<{
+    account: Address;
+  } | null>(null);
+  const copiedAccount = copiedAddress?.account;
+  const reducedMotion = useReducedMotion();
+  useEffect(() => {
+    if (!copiedAddress) return;
+    const timer = window.setTimeout(() => setCopiedAddress(null), 10_000);
+    return () => window.clearTimeout(timer);
+  }, [copiedAddress]);
+  const explorer =
+    deployment.chainId === mainnet.id
+      ? mainnet.blockExplorers.default.url
+      : deployment.chainId === base.id
+        ? base.blockExplorers.default.url
+        : undefined;
+  const explorerReason = !account
+    ? "Connect a wallet to view its address."
+    : !explorer
+      ? "No block explorer is available for this local test network."
+      : "View address on explorer";
+  async function copyAddress() {
+    if (!account) return;
+    try {
+      await navigator.clipboard.writeText(account);
+      setCopiedAddress({ account });
+      toast.add({ title: "Address copied", type: "success" });
+    } catch {
+      toast.add({
+        title: "Could not copy address",
+        description:
+          "Clipboard access is unavailable. Select and copy the address manually.",
+        type: "error",
+      });
+    }
+  }
+  return (
+    <TooltipProvider delay={200}>
+      <section className="portfolio-page">
+        <div className="portfolio-heading">
+          <div className="portfolio-account-address">
+            {account ? (
+              <h1 className="portfolio-address truncate" title={account}>
+                {`${account.slice(0, 6)}...${account.slice(-4)}`}
+              </h1>
+            ) : (
+              <h1>Connect your wallet</h1>
+            )}
+          </div>
+          <div className="portfolio-header-actions">
+            {account ? (
+              <>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button variant="outline" size="icon" className="p-2" />
+                    }
+                    aria-label={
+                      copiedAccount === account
+                        ? "Address copied"
+                        : "Copy address"
+                    }
+                    onClick={() => void copyAddress()}
+                  >
+                    <span
+                      className="relative grid size-[17px] place-items-center"
+                      aria-hidden="true"
+                    >
+                      {[
+                        { Icon: Copy, state: "copy" },
+                        { Icon: Check, state: "copied" },
+                      ].map(({ Icon, state }) => {
+                        const visible =
+                          (copiedAccount === account) === (state === "copied");
+                        return (
+                          <motion.span
+                            key={state}
+                            className="absolute inset-0 grid place-items-center"
+                            initial={false}
+                            animate={{
+                              opacity: visible ? 1 : 0,
+                              scale: visible ? 1 : 0.25,
+                              filter: visible ? "blur(0px)" : "blur(4px)",
+                            }}
+                            transition={
+                              reducedMotion
+                                ? { duration: 0 }
+                                : { type: "spring", duration: 0.3, bounce: 0 }
+                            }
+                          >
+                            <Icon className="size-[17px]" />
+                          </motion.span>
+                        );
+                      })}
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {copiedAccount === account
+                      ? "Address copied"
+                      : "Copy address"}
+                  </TooltipContent>
+                </Tooltip>
+                <Tooltip>
+                  {explorer ? (
+                    <TooltipTrigger
+                      render={<Button variant="outline" size="icon" />}
+                      aria-label="View address on explorer"
+                      onClick={() =>
+                        window.open(
+                          `${explorer}/address/${account}`,
+                          "_blank",
+                          "noopener,noreferrer",
+                        )
+                      }
+                    >
+                      <ExternalLink aria-hidden="true" />
+                    </TooltipTrigger>
+                  ) : (
+                    <TooltipTrigger
+                      render={<Button variant="outline" size="icon" />}
+                      aria-disabled="true"
+                      closeOnClick={false}
+                      aria-label={explorerReason}
+                    >
+                      <ExternalLink aria-hidden="true" />
+                    </TooltipTrigger>
+                  )}
+                  <TooltipContent>{explorerReason}</TooltipContent>
+                </Tooltip>
+              </>
+            ) : (
+              <Button variant="outline" size="sm" onClick={onConnect}>
+                Connect wallet
+              </Button>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!account || !!busy || positionsLoading}
+              onClick={onRefresh}
+            >
+              <RefreshCw
+                data-icon="inline-start"
+                className={positionsLoading ? "spin" : undefined}
+              />
+              Refresh
+            </Button>
+          </div>
+        </div>
+        <div className="portfolio-details">
+          <Tabs variant="underline" value={tab} onValueChange={setTab}>
+            <div className="portfolio-table-heading">
+              <TabsList
+                aria-label="Portfolio views"
+                wrapperClassName="portfolio-tabs-list"
+                className="terminal-account-tabs"
+              >
+                {[
+                  ["positions", "Positions"],
+                  ["quotes", "Quotes"],
+                ].map(([value, label]) => (
+                  <TabsTrigger
+                    key={value}
+                    value={value}
+                    indicatorClassName="account-tab-indicator"
+                  >
+                    {label}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </div>
+            {initialLoading && (
+              <span className="sr-only" role="status">
+                Loading portfolio…
+              </span>
+            )}
+            <dl
+              className="portfolio-summary"
+              aria-busy={initialLoading || valuationLoading}
+            >
+              <div>
+                <dt>Total lent</dt>
+                <dd>
+                  {valuationLoading ? (
+                    <Skeleton className="h-7 w-28" aria-hidden="true" />
+                  ) : (
+                    usdLabel(ready ? dollars.lent : null)
+                  )}
+                </dd>
+              </div>
+              <div>
+                <dt>Total borrowed</dt>
+                <dd>
+                  {valuationLoading ? (
+                    <Skeleton className="h-7 w-28" aria-hidden="true" />
+                  ) : (
+                    usdLabel(ready ? dollars.debt : null)
+                  )}
+                </dd>
+              </div>
+              <div>
+                <dt>Total collateral</dt>
+                <dd>
+                  {valuationLoading ? (
+                    <Skeleton className="h-7 w-28" aria-hidden="true" />
+                  ) : (
+                    usdLabel(ready ? dollars.collateral : null)
+                  )}
+                </dd>
+              </div>
+              <div>
+                <dt>
+                  <span className="inline-flex items-center gap-1">
+                    Cumulative health factor
+                    <Tooltip
+                      open={healthTipOpen}
+                      triggerId={healthTipId}
+                      onOpenChange={setHealthTipOpen}
+                    >
+                      <TooltipTrigger
+                        id={healthTipId}
+                        closeOnClick={false}
+                        onClick={() => setHealthTipOpen(true)}
+                        render={<Button variant="ghost" size="icon-xs" />}
+                        aria-label="About cumulative health factor"
+                      >
+                        <Info aria-hidden="true" />
+                      </TooltipTrigger>
+                      <TooltipContent className="max-w-72">
+                        {healthExplanation}
+                      </TooltipContent>
+                    </Tooltip>
+                  </span>
+                </dt>
+                <dd className={getHealthFactorColor(ready ? health : null)}>
+                  {valuationLoading ? (
+                    <Skeleton className="h-7 w-16" aria-hidden="true" />
+                  ) : ready && health !== null ? (
+                    health.toFixed(2)
+                  ) : (
+                    "0.00"
+                  )}
+                </dd>
+              </div>
+              <div>
+                <dt>Open quotes</dt>
+                <dd>
+                  {initialLoading ? (
+                    <Skeleton className="h-7 w-12" aria-hidden="true" />
+                  ) : ready ? (
+                    counts.total
+                  ) : (
+                    "0"
+                  )}
+                </dd>
+                <dd className="portfolio-summary-detail">
+                  {initialLoading ? (
+                    <Skeleton className="h-3 w-28" aria-hidden="true" />
+                  ) : ready ? (
+                    `${counts.lend} Lending · ${counts.borrow} Borrowing`
+                  ) : (
+                    "0 Lending · 0 Borrowing"
+                  )}
+                </dd>
+              </div>
+            </dl>
+            <div className="portfolio-asset-filters">
+              <AssetFilter
+                label="Loan asset"
+                options={portfolioAssetOptions(groups, "loan")}
+                selected={loanFilter}
+                onChange={setLoanFilter}
+              />
+              <AssetFilter
+                label="Collateral asset"
+                options={portfolioAssetOptions(groups, "collateral")}
+                selected={collateralFilter}
+                onChange={setCollateralFilter}
+              />
+              <div className="portfolio-sort">
+                <span>
+                  {tab === "positions" ? "Sort positions" : "Sort quotes"}
+                </span>
+                {tab === "positions" ? (
+                  <Select
+                    items={[
+                      {
+                        value: "maturity",
+                        label: "Maturity · soonest first",
+                      },
+                      { value: "opened", label: "Opened · newest first" },
+                    ]}
+                    value={positionSort}
+                    onValueChange={(next) => {
+                      if (next === "maturity" || next === "opened")
+                        setPositionSort(next);
+                    }}
+                  >
+                    <SelectTrigger aria-label="Sort positions">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent align="end" alignItemWithTrigger={false}>
+                      <SelectGroup>
+                        <SelectItem value="maturity">
+                          Maturity · soonest first
+                        </SelectItem>
+                        <SelectItem value="opened">
+                          Opened · newest first
+                        </SelectItem>
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <Select
+                    items={[
+                      { value: "created", label: "Created · newest first" },
+                      { value: "expiry", label: "Expiry · soonest first" },
+                      { value: "tenor", label: "Tenor · shortest first" },
+                    ]}
+                    value={quoteSort}
+                    onValueChange={(next) => {
+                      if (
+                        next === "created" ||
+                        next === "expiry" ||
+                        next === "tenor"
+                      )
+                        setQuoteSort(next);
+                    }}
+                  >
+                    <SelectTrigger aria-label="Sort quotes">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent align="end" alignItemWithTrigger={false}>
+                      <SelectGroup>
+                        <SelectItem value="created">
+                          Created · newest first
+                        </SelectItem>
+                        <SelectItem value="expiry">
+                          Expiry · soonest first
+                        </SelectItem>
+                        <SelectItem value="tenor">
+                          Tenor · shortest first
+                        </SelectItem>
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                )}
+              </div>
+            </div>
+            {portfolio.isRefetchError && portfolio.data && (
+              <InlineNotice tone="error">
+                Could not refresh your portfolio. Showing the last loaded data;
+                refresh to try again.
+              </InlineNotice>
+            )}
+            <TabsContent value="positions">
+              {portfolio.isError && !portfolio.data ? (
+                <InlineNotice tone="error">
+                  Could not load your portfolio. Refresh to try again.
+                </InlineNotice>
+              ) : initialLoading ? (
+                <PortfolioTableSkeleton view="positions" />
+              ) : !account ? (
+                <Button onClick={onConnect}>Connect wallet</Button>
+              ) : (
+                <Card className="portfolio-table-card gap-0 py-0">
+                  <CardHeader className="sr-only">
+                    <CardTitle>Positions</CardTitle>
+                    <CardDescription>
+                      Your positions across assets and maturities.
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="p-0">
+                    <PositionsTable
+                      rows={positionRows}
+                      groups={groups}
+                      prices={prices}
+                      busy={busy}
+                      onAction={onPositionAction}
+                      label="Portfolio positions"
+                      emptyMessage={
+                        allPositionRows.length
+                          ? "No positions match these assets."
+                          : undefined
+                      }
+                    />
+                  </CardContent>
+                </Card>
+              )}
+            </TabsContent>
+            <TabsContent value="quotes">
+              {account && portfolio.isError && !portfolio.data ? (
+                <InlineNotice tone="error">
+                  Could not load your quotes. Refresh to try again.
+                </InlineNotice>
+              ) : initialLoading ? (
+                <PortfolioTableSkeleton view="quotes" />
+              ) : !account ? (
+                <Button onClick={onConnect}>Connect wallet</Button>
+              ) : (
+                <Card className="portfolio-table-card gap-0 py-0">
+                  <CardHeader className="sr-only">
+                    <CardTitle>Quotes</CardTitle>
+                    <CardDescription>
+                      Your signed quotes across assets and rolling tenors.
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="p-0">
+                    <QuotesTable
+                      rows={quoteRows}
+                      busy={busy}
+                      onAction={onQuoteAction}
+                      label="Portfolio quotes"
+                      emptyMessage={
+                        groups.some((group) => group.quotes.length)
+                          ? "No quotes match these assets."
+                          : undefined
+                      }
+                    />
+                  </CardContent>
+                </Card>
+              )}
+            </TabsContent>
+          </Tabs>
+        </div>
+      </section>
+    </TooltipProvider>
+  );
+}

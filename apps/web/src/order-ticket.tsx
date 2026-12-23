@@ -18,6 +18,10 @@ export function TicketAmount({
   value,
   onChange,
   disabled,
+  balance,
+  accessory,
+  invalid,
+  describedBy,
 }: {
   id: string;
   label: string;
@@ -27,10 +31,15 @@ export function TicketAmount({
   value: string;
   onChange: (value: string) => void;
   disabled?: boolean;
+  balance?: ReactNode;
+  accessory?: ReactNode;
+  invalid?: boolean;
+  describedBy?: string;
 }) {
   return (
     <Field className="field">
       <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      {balance}
       <InputGroup className="amount-input" variant="amount">
         <InputGroupInput
           id={id}
@@ -39,6 +48,8 @@ export function TicketAmount({
           inputMode="decimal"
           autoComplete="off"
           disabled={disabled}
+          aria-invalid={invalid}
+          aria-describedby={describedBy}
           onChange={(event) => onChange(event.target.value)}
         />
         <InputGroupAddon align="inline-end">
@@ -55,6 +66,7 @@ export function TicketAmount({
           ) : (
             <span className="market-placeholder" />
           )}
+          {accessory}
         </InputGroupAddon>
       </InputGroup>
     </Field>

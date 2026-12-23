@@ -22,18 +22,24 @@ export function NetworkSelector({
   onChange: (id: string) => void;
 }) {
   const local = deployment.chainId === 31337 || deployment.chainId === 31338;
+  const chains = Array.from(
+    new Map(profiles.map((profile) => [profile.chainId, profile])).values(),
+  );
   return (
     <Select.Root
-      value={deployment.id}
+      value={String(deployment.chainId)}
       disabled={disabled}
       onValueChange={(value) => {
-        if (value) onChange(value);
+        if (!value || value === String(deployment.chainId)) return;
+        const profile = chains.find((chain) => String(chain.chainId) === value);
+        if (profile) onChange(profile.id);
       }}
     >
       <Select.Trigger className="network-picker" aria-label="Select network">
         <NetworkMark network={deployment.network} />
         <Select.Value className="network-name">
-          {local ? "Anvil" : networkName(deployment.network)}
+          {networkName(deployment.network)}
+          {local ? " · Anvil fork" : ""}
         </Select.Value>
         <Select.Icon>
           <ChevronDown size={13} aria-hidden="true" />
@@ -49,16 +55,15 @@ export function NetworkSelector({
           <Select.Popup className="network-menu">
             <Select.List>
               <Select.Group>
-                {profiles.map((profile) => (
+                {chains.map((profile) => (
                   <Select.Item
                     className="network-menu-item"
-                    key={profile.id}
-                    value={profile.id}
+                    key={profile.chainId}
+                    value={String(profile.chainId)}
                   >
                     <NetworkMark network={profile.network} />
                     <Select.ItemText>
-                      {networkName(profile.network)} · {profile.loanSymbol} /{" "}
-                      {profile.collateralSymbol}
+                      {networkName(profile.network)}
                       {profile.chainId === 31337 || profile.chainId === 31338
                         ? " · Anvil fork"
                         : ""}

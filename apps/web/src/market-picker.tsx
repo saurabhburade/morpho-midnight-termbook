@@ -84,7 +84,7 @@ function MarketPair({
 }
 
 function spreadLabel(bid: bigint | null, ask: bigint | null) {
-  return bid === null || ask === null ? "—" : marketPriceLabel(ask - bid);
+  return bid === null || ask === null ? "0.00" : marketPriceLabel(ask - bid);
 }
 
 function usePickerData(chainId: number) {
@@ -185,11 +185,9 @@ export function MarketPicker(props: PickerProps) {
               <strong>Browse Blue markets</strong>
             )}
           </span>
-          {props.lltv ? (
+          {maturity ? null : props.lltv ? (
             <span title={`Blue · ${props.lltv} LLTV · ${props.selectedId}`}>
-              {maturity
-                ? `Reference · ${maturityDate(maturity)}`
-                : `Blue · ${props.lltv} LLTV`}
+              {`Blue · ${props.lltv} LLTV`}
             </span>
           ) : loan ? (
             <span>Fork trading</span>
@@ -442,7 +440,7 @@ function MarketPickerList({
                 </span>
                 <span className="market-picker-price market-picker-tvl">
                   <span className="market-picker-price-label">TVL</span>
-                  {pair.tvlUsd == null ? "—" : tvlFormat.format(pair.tvlUsd)}
+                  {pair.tvlUsd == null ? "0.00" : tvlFormat.format(pair.tvlUsd)}
                 </span>
                 <span className="market-picker-price">
                   <span className="market-picker-price-label">Last fill</span>

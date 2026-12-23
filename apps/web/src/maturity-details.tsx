@@ -13,9 +13,7 @@ export function MaturityDetails({
   estimate: ReturnType<typeof quoteEstimate>;
 }) {
   const money = (value: bigint | undefined) =>
-    value === undefined
-      ? "—"
-      : `${display(value, deployment.loanDecimals, true)} ${deployment.loanSymbol}`;
+    `${display(value ?? 0n, deployment.loanDecimals, true)} ${deployment.loanSymbol}`;
   return (
     <>
       {!totalOnly && (
@@ -34,7 +32,7 @@ export function MaturityDetails({
             <dt>
               {side === "borrow" ? "Cost at maturity" : "ROI at maturity"}
             </dt>
-            <dd>{estimate ? `${estimate.roi.toFixed(2)}%` : "—"}</dd>
+            <dd>{estimate ? `${estimate.roi.toFixed(2)}%` : "0.00%"}</dd>
           </div>
         </>
       )}

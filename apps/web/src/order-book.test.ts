@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { zeroAddress, zeroHash } from "viem";
 import { capacity, bookValue, DAY, type QuoteRow } from "./market";
-import { bookLevels, quoteApy } from "./order-book";
+import { bookLevels, quoteApr } from "./order-book";
 
 const quote: QuoteRow = {
   id: zeroHash,
@@ -62,14 +62,14 @@ describe("order book display order", () => {
     { ...quote, tick: 3239, unitPrice: "970000000000000000" },
   ];
 
-  it("shows the highest bid APY first and accumulates sizes in display order", () => {
+  it("shows the highest bid APR first and accumulates sizes in display order", () => {
     const levels = bookLevels(bids);
     expect(levels.map(({ row }) => row.unitPrice)).toEqual([
       "970000000000000000",
       "980000000000000000",
       "990000000000000000",
     ]);
-    expect(levels.map(({ apy }) => apy)).toEqual([
+    expect(levels.map(({ apr }) => apr)).toEqual([
       expect.closeTo((1 / 0.97 - 1) * 100, 10),
       expect.closeTo((1 / 0.98 - 1) * 100, 10),
       expect.closeTo((1 / 0.99 - 1) * 100, 10),
@@ -90,22 +90,22 @@ describe("order book display order", () => {
   });
 });
 
-describe("quote APY", () => {
-  it("compounds the tenor return instead of relabeling simple APR", () => {
+describe("quote APR", () => {
+  it("annualizes the tenor return without compounding", () => {
     const halfYear = {
       ...quote,
       tenor: (365 * DAY) / 2,
       unitPrice: "950000000000000000",
     };
-    expect(quoteApy(halfYear)).toBeCloseTo(((1 / 0.95) ** 2 - 1) * 100, 10);
-    expect(quoteApy(quote)).toBeCloseTo(100, 10);
+    expect(quoteApr(halfYear)).toBeCloseTo((1 / 0.95 - 1) * 2 * 100, 10);
+    expect(quoteApr(quote)).toBeCloseTo(100, 10);
   });
 
   it("supports zero yield and unavailable annualized rates", () => {
-    expect(quoteApy({ ...quote, unitPrice: "1000000000000000000" })).toBe(0);
-    expect(quoteApy({ ...quote, unitPrice: "0" })).toBeNull();
-    expect(quoteApy({ ...quote, tenor: 0 })).toBeNull();
-    expect(quoteApy({ ...quote, tenor: 1, unitPrice: "1" })).toBeNull();
+    expect(quoteApr({ ...quote, unitPrice: "1000000000000000000" })).toBe(0);
+    expect(quoteApr({ ...quote, unitPrice: "0" })).toBeNull();
+    expect(quoteApr({ ...quote, tenor: 0 })).toBeNull();
+    expect(quoteApr({ ...quote, tenor: 1, unitPrice: "1" })).toBeGreaterThan(0);
   });
 });
 

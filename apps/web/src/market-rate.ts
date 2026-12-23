@@ -1,4 +1,4 @@
-import { executionApy } from "../../../packages/sdk/src/yield.ts";
+import { executionApr } from "../../../packages/sdk/src/yield.ts";
 import { type Deployment, request } from "./market";
 import { readMorphoPages } from "./morpho-api";
 
@@ -184,29 +184,29 @@ function rateHistory(
   for (const trade of trades) {
     if (trade.event_type !== "lend" && trade.event_type !== "borrow") continue;
     if (trade.created_at < start || trade.created_at > now) continue;
-    const apy = executionApy(
+    const apr = executionApr(
       BigInt(trade.data.units),
       BigInt(trade.data.assets),
       trade.maturity - trade.created_at,
     );
-    if (apy === null) continue;
+    if (apr === null) continue;
     const timestamp = bucket(trade.created_at);
     let totals = buckets.get(timestamp);
     if (!totals) {
       totals = {
         lend: { sum: 0, count: 0 },
         borrow: { sum: 0, count: 0 },
-        ohlc: { open: apy, high: apy, low: apy, close: apy },
+        ohlc: { open: apr, high: apr, low: apr, close: apr },
       };
       buckets.set(timestamp, totals);
     }
-    totals.ohlc.high = Math.max(totals.ohlc.high, apy);
-    totals.ohlc.low = Math.min(totals.ohlc.low, apy);
-    totals.ohlc.close = apy;
-    totals[trade.event_type].sum += apy;
+    totals.ohlc.high = Math.max(totals.ohlc.high, apr);
+    totals.ohlc.low = Math.min(totals.ohlc.low, apr);
+    totals.ohlc.close = apr;
+    totals[trade.event_type].sum += apr;
     totals[trade.event_type].count++;
-    totals[trade.event_type].last = { value: apy, timestamp: trade.created_at };
-    sum += apy;
+    totals[trade.event_type].last = { value: apr, timestamp: trade.created_at };
+    sum += apr;
     if (trade.event_type === "lend") lendCount++;
     else borrowCount++;
   }

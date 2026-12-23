@@ -32,12 +32,14 @@ interface RangeSliderProps extends SliderOptions {
   className?: string;
   /** Space visible ticks independently of the value increment. */
   tickStep?: number;
+  tone?: "default" | "subtle";
 }
 
 export function RangeSlider({
   id,
   className,
   tickStep,
+  tone = "default",
   ...options
 }: RangeSliderProps) {
   const reduce = useReducedMotion();
@@ -65,7 +67,8 @@ export function RangeSlider({
     <div
       {...trackProps}
       className={cn(
-        "relative flex h-10 w-full touch-none select-none items-center overflow-hidden rounded-lg bg-muted [-webkit-touch-callout:none]",
+        "relative flex h-10 w-full touch-none select-none items-center overflow-hidden rounded-lg [-webkit-touch-callout:none]",
+        tone === "subtle" ? "bg-muted/50" : "bg-muted",
         options.disabled ? "opacity-50" : "cursor-grab active:cursor-grabbing",
         className,
       )}
@@ -75,7 +78,10 @@ export function RangeSlider({
         className="pointer-events-none absolute inset-x-[2px] inset-y-0 overflow-hidden rounded-lg"
       >
         <motion.div
-          className="absolute inset-0 rounded-lg bg-primary/15"
+          className={cn(
+            "absolute inset-0 rounded-lg",
+            tone === "subtle" ? "bg-primary/8" : "bg-primary/15",
+          )}
           style={{ x: reduce ? fillOffset(percent) : fillX }}
         />
       </div>

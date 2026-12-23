@@ -1,6 +1,5 @@
 import { formatUnits } from "viem";
 import { WAD } from "../../../packages/sdk/src/quote.ts";
-import { executionApy } from "../../../packages/sdk/src/yield.ts";
 import { ceilDiv } from "../../../packages/sdk/src/math.ts";
 import { DAY, type Side } from "./market";
 import type { MarketBookLevel } from "./market-catalog";
@@ -11,7 +10,9 @@ export function fixedApr(price: bigint, seconds: number) {
   return (((Number(WAD - price) / Number(price)) * 365 * DAY) / seconds) * 100;
 }
 export function rateLabel(rate: number | null) {
-  return rate === null || !Number.isFinite(rate) ? "—" : `${rate.toFixed(2)}%`;
+  return rate === null || !Number.isFinite(rate)
+    ? "0.00%"
+    : `${rate.toFixed(2)}%`;
 }
 export function depthRows(levels: MarketBookLevel[], seconds: number) {
   let total = 0n;
@@ -23,7 +24,6 @@ export function depthRows(levels: MarketBookLevel[], seconds: number) {
       ...level,
       assets,
       total,
-      apy: executionApy(WAD, price, seconds),
       apr: fixedApr(price, seconds),
     };
   });

@@ -125,7 +125,7 @@ describe("market rate", () => {
     );
   });
 
-  it("averages compounded APYs across all pages and includes zero-rate fills", async () => {
+  it("averages simple APRs across all pages and includes zero-rate fills", async () => {
     const now = 100 * DAY;
     const market = { market_id: "market", maturity: now + (365 * DAY) / 2 };
     const trade = (event_type: string, assets: string, units: string) => ({
@@ -155,17 +155,17 @@ describe("market rate", () => {
     ).resolves.toEqual({
       start: now - 30 * DAY,
       end: now,
-      mean: expect.closeTo(6.18, 8),
+      mean: expect.closeTo(6, 8),
       lendCount: 1,
       borrowCount: 1,
       bars: [
         {
           timestamp: now,
-          lend: expect.closeTo(12.36, 8),
+          lend: expect.closeTo(12, 8),
           borrow: 0,
           ohlc: {
-            open: expect.closeTo(12.36, 8),
-            high: expect.closeTo(12.36, 8),
+            open: expect.closeTo(12, 8),
+            high: expect.closeTo(12, 8),
             low: 0,
             close: 0,
           },
