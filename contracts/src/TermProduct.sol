@@ -39,6 +39,7 @@ contract TermProduct is IRatifier, EIP712 {
         uint128 maxWeth;
         bytes32 blueMarketId;
         bool revolving;
+        bool lockCollateral;
     }
 
     /// @dev assetLimit is the minimum bid proceeds or maximum ask payment, in raw loan-token units.
@@ -70,6 +71,9 @@ contract TermProduct is IRatifier, EIP712 {
     error InvalidTenor();
     error InvalidQuote();
     error InvalidBlueFunding();
+    error InvalidCollateralLock();
+    error InsufficientEscrow();
+    error QuoteStillOpen();
     error InvalidWindow();
     error OutsideWindow();
     error InvalidSignature();
@@ -106,7 +110,7 @@ contract TermProduct is IRatifier, EIP712 {
     );
 
     bytes32 public constant QUOTE_TYPEHASH = keccak256(
-        "Quote(address maker,bool buy,uint32 tenor,uint64 start,uint64 expiry,uint16 tick,uint128 maxAssets,uint32 continuousFeeCap,address allowedTaker,bytes32 templateCommitment,bytes32 salt,uint128 wethPerUnitWad,uint128 maxWeth,bytes32 blueMarketId,bool revolving)"
+        "Quote(address maker,bool buy,uint32 tenor,uint64 start,uint64 expiry,uint16 tick,uint128 maxAssets,uint32 continuousFeeCap,address allowedTaker,bytes32 templateCommitment,bytes32 salt,uint128 wethPerUnitWad,uint128 maxWeth,bytes32 blueMarketId,bool revolving,bool lockCollateral)"
     );
     bytes32 public constant GROUP_NAMESPACE = keccak256("TermProduct.MidnightGroup.v1");
     uint128 public constant CANCELLATION = type(uint128).max;
@@ -122,6 +126,10 @@ contract TermProduct is IRatifier, EIP712 {
     mapping(uint32 tenor => bool allowed) public isTenorAllowed;
     uint32[] private enabledTenors;
     mapping(bytes32 digest => uint128 posted) public wethPosted;
+    mapping(bytes32 digest => uint256 assets) public collateralEscrow;
+
+    event CollateralLocked(bytes32 indexed digest, address indexed maker, uint256 assets);
+    event CollateralReleased(bytes32 indexed digest, address indexed maker, uint256 assets);
 
     struct RevolvingPosition {
         uint128 principal;
@@ -152,7 +160,7 @@ contract TermProduct is IRatifier, EIP712 {
         address expectedWeth,
         uint32[] memory initialTenors,
         IBlueBuyCallbackFactory factory
-    ) EIP712("Morpho Midnight Term Product", "2") {
+    ) EIP712("Morpho Midnight Term Product", "3") {
         Market memory template = midnight.toMarket(templateId);
         require(
             template.chainId != 0 && template.midnight == address(midnight) && IdLib.toId(template) == templateId
@@ -222,6 +230,12 @@ contract TermProduct is IRatifier, EIP712 {
 
     /// @notice Checks the static terms and EOA signature. Can be called outside the fill window.
     function validateQuote(Quote memory quote, bytes memory signature) public view returns (bytes32 digest) {
+        digest = _validateQuoteTerms(quote);
+        (address signer, ECDSA.RecoverError error,) = ECDSA.tryRecover(digest, signature);
+        require(error == ECDSA.RecoverError.NoError && signer == quote.maker, InvalidSignature());
+    }
+
+    function _validateQuoteTerms(Quote memory quote) private view returns (bytes32 digest) {
         require(quote.templateCommitment == templateCommitment, InvalidTemplate());
         require(isTenorAllowed[quote.tenor], InvalidTenor());
         require(quote.start <= quote.expiry && quote.expiry != 0, InvalidWindow());
@@ -237,10 +251,9 @@ contract TermProduct is IRatifier, EIP712 {
                         : quote.wethPerUnitWad != 0 && quote.maxWeth != 0),
             InvalidQuote()
         );
+        require(!quote.lockCollateral || !quote.buy, InvalidCollateralLock());
         require(!quote.revolving || (quote.buy && quote.blueMarketId == bytes32(0)), InvalidQuote());
         digest = quoteDigest(quote);
-        (address signer, ECDSA.RecoverError error,) = ECDSA.tryRecover(digest, signature);
-        require(error == ECDSA.RecoverError.NoError && signer == quote.maker, InvalidSignature());
     }
 
     /// @notice Returns the registered Blue callback and its currently withdrawable loan assets.
@@ -253,6 +266,55 @@ contract TermProduct is IRatifier, EIP712 {
         (callback, data) = _blueFunding(quote);
         Market memory market = marketAt(quote.tenor, executionTimestamp);
         assets = IBlueBuyCallback(callback).buyerAssetsBound(IdLib.toId(market), market, quote.maker, data);
+    }
+
+    /// @notice Funds a signed locked borrow quote up to its unposted collateral cap.
+    /// @dev Future quotes may be funded. A retry deposits only the shortfall.
+    function lockQuoteCollateral(Quote calldata quote) external nonReentrant returns (uint256 assets) {
+        bytes32 digest = _validateQuoteTerms(quote);
+        require(msg.sender == quote.maker && quote.lockCollateral, InvalidCollateralLock());
+        // forge-lint: disable-next-line(block-timestamp)
+        require(block.timestamp <= quote.expiry, OutsideWindow());
+        uint256 consumed = core.consumed(quote.maker, quoteGroup(digest));
+        require(consumed < quote.maxAssets, BudgetExceeded());
+        uint256 required = quote.maxWeth - wethPosted[digest];
+        assets = required - collateralEscrow[digest];
+        if (assets == 0) return 0;
+        collateralEscrow[digest] = required;
+        _pull(IERC20(weth), quote.maker, assets);
+        emit CollateralLocked(digest, quote.maker, assets);
+    }
+
+    /// @notice Returns unused escrow after closing the quote; optionally cancels it atomically first.
+    /// @dev With cancel=false, expiry, native cancellation, or loan-budget exhaustion is required.
+    function withdrawQuoteCollateral(Quote calldata quote, bool cancel) external nonReentrant returns (uint256 assets) {
+        require(msg.sender == quote.maker && quote.lockCollateral && !quote.buy, InvalidCollateralLock());
+        bytes32 digest = quoteDigest(quote);
+        bytes32 group = quoteGroup(digest);
+        uint256 consumed = core.consumed(quote.maker, group);
+        if (cancel) {
+            if (consumed != CANCELLATION) core.setConsumed(group, CANCELLATION, quote.maker);
+        } else {
+            // Midnight permits fills at expiry; release only strictly after it.
+            // forge-lint: disable-next-line(block-timestamp)
+            require(block.timestamp > quote.expiry || consumed >= quote.maxAssets, QuoteStillOpen());
+        }
+        assets = _releaseCollateral(digest, quote.maker);
+    }
+
+    function _releaseCollateral(bytes32 digest, address maker) private returns (uint256 assets) {
+        assets = collateralEscrow[digest];
+        if (assets == 0) return 0;
+        delete collateralEscrow[digest];
+        IERC20 token = IERC20(weth);
+        uint256 beforeBalance = token.balanceOf(address(this));
+        uint256 makerBefore = token.balanceOf(maker);
+        token.safeTransfer(maker, assets);
+        require(
+            token.balanceOf(address(this)) + assets == beforeBalance && token.balanceOf(maker) == makerBefore + assets,
+            TokenDelta()
+        );
+        emit CollateralReleased(digest, maker, assets);
     }
 
     /// @notice Reads the maker-side loan budget, cancellation status, and cumulative WETH posted in wei.
@@ -540,7 +602,17 @@ contract TermProduct is IRatifier, EIP712 {
         require(index < market.collateralParams.length, InvalidFill());
         if (assets == 0) return;
         IERC20 token = IERC20(market.collateralParams[index].token);
-        uint256 previous = _pull(token, seller, assets);
+        uint256 previous;
+        if (quote.lockCollateral) {
+            require(collateralEscrow[digest] >= assets, InsufficientEscrow());
+            // Bounded above by this quote's escrow balance.
+            unchecked {
+                collateralEscrow[digest] -= assets;
+            }
+            previous = token.balanceOf(address(this)) - assets;
+        } else {
+            previous = _pull(token, seller, assets);
+        }
         uint256 coreBalance = token.balanceOf(address(core));
         token.forceApprove(address(core), assets);
         // The only caller holds the transient fill lock throughout the balance comparison.

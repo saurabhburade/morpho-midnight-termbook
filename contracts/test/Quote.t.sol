@@ -232,7 +232,7 @@ contract QuoteFuzzTest is QuoteSetup {
 
         // A fresh copy prevents one mutation from affecting the next field check.
         bytes memory encoded = abi.encode(quote);
-        for (uint256 field; field < 15; ++field) {
+        for (uint256 field; field < 16; ++field) {
             TermProduct.Quote memory changed = abi.decode(encoded, (TermProduct.Quote));
             bytes4 reason = _changeSignedField(changed, field);
             require(_group(changed) != group, "field did not change the group");
@@ -292,6 +292,7 @@ contract QuoteFuzzTest is QuoteSetup {
         if (mode % 3 != 2) quote.blueMarketId = bytes32(0);
         else if (quote.blueMarketId == bytes32(0)) quote.blueMarketId = bytes32(uint256(1));
         quote.revolving = false;
+        quote.lockCollateral = false;
         return (quote, key);
     }
 
@@ -333,6 +334,10 @@ contract QuoteFuzzTest is QuoteSetup {
         if (field == 12) {
             quote.maxWeth = quote.maxWeth == 1 ? 2 : 1;
             if (quote.buy) return TermProduct.InvalidQuote.selector;
+        }
+        if (field == 15) {
+            quote.lockCollateral = !quote.lockCollateral;
+            if (quote.buy) return TermProduct.InvalidCollateralLock.selector;
         }
         if (field == 14) {
             quote.revolving = true;

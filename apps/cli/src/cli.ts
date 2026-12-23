@@ -370,6 +370,7 @@ export async function main(argv: string[]) {
         side === "borrow" ? uint(values["weth-per-unit-wad"], 128) : 0n,
       maxWeth: side === "borrow" ? uint(values["max-weth"], 128) : 0n,
       revolving: values.revolving ?? false,
+      lockCollateral: false,
       blueMarketId: values["blue-market"]
         ? fixedHex(values["blue-market"], 32)
         : NO_BLUE_MARKET,

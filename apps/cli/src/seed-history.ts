@@ -66,9 +66,9 @@ export async function seedForkHistory({
     return receipt;
   };
   for (const actor of [bidLender, askLender])
-    await fund(actor, 100_000n * dollar, 0n);
+    await fund(actor, 1_000_000n * dollar, 0n);
   for (const actor of [bidBorrower, askBorrower])
-    await fund(actor, 0n, 200n * ether);
+    await fund(actor, 0n, 2_000n * ether);
   for (const actor of actors) {
     await confirm(
       await wallet(actor).writeContract({
@@ -160,6 +160,7 @@ export async function seedForkHistory({
           wethPerUnitWad: buy ? 0n : wethPerUnitWad,
           maxWeth: buy ? 0n : 50n * ether,
           revolving: false,
+          lockCollateral: false,
           blueMarketId: NO_BLUE_MARKET,
         };
         const signature = await wallet(maker).signTypedData(

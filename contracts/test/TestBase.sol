@@ -89,7 +89,8 @@ abstract contract TestBase {
             wethPerUnitWad: buy ? 0 : 1e27,
             maxWeth: buy ? 0 : 100 ether,
             blueMarketId: bytes32(0),
-            revolving: false
+            revolving: false,
+            lockCollateral: false
         });
     }
 

@@ -30,12 +30,14 @@ export async function readBlueMarket(
   blue: Address,
   id: Hex,
   loanToken: Address,
+  blockNumber?: bigint,
 ) {
   const params = await client.readContract({
     address: blue,
     abi: blueAbi,
     functionName: "idToMarketParams",
     args: [id],
+    blockNumber,
   });
   if (
     params.loanToken !== loanToken ||

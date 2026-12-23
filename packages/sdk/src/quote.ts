@@ -30,6 +30,7 @@ export const quoteTypes = {
     { name: "maxWeth", type: "uint128" },
     { name: "blueMarketId", type: "bytes32" },
     { name: "revolving", type: "bool" },
+    { name: "lockCollateral", type: "bool" },
   ],
 } as const;
 
@@ -49,6 +50,7 @@ export type Quote = {
   maxWeth: bigint;
   blueMarketId: Hex;
   revolving: boolean;
+  lockCollateral: boolean;
 };
 
 export type SignedQuote = { quote: Quote; signature: Hex };
@@ -67,7 +69,7 @@ export function typedQuote(
   return {
     domain: {
       name: "Morpho Midnight Term Product",
-      version: "2",
+      version: "3",
       chainId,
       verifyingContract,
     },
@@ -128,6 +130,8 @@ export function parseSignedQuote(value: unknown): SignedQuote {
     throw new Error("Expected buy to be a boolean");
   if (typeof q.revolving !== "boolean")
     throw new Error("Expected revolving to be a boolean");
+  if (q.lockCollateral !== undefined && typeof q.lockCollateral !== "boolean")
+    throw new Error("Expected lockCollateral to be a boolean");
   return {
     quote: {
       maker: address(q.maker),
@@ -145,6 +149,7 @@ export function parseSignedQuote(value: unknown): SignedQuote {
       maxWeth: uint(q.maxWeth, 128),
       blueMarketId: fixedHex(q.blueMarketId, 32),
       revolving: q.revolving,
+      lockCollateral: q.lockCollateral ?? false,
     },
     signature: fixedHex(input.signature, 65),
   };

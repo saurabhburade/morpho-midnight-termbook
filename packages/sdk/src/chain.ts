@@ -16,6 +16,7 @@ import base from "../../../fixtures/base.json" with { type: "json" };
 import pinned from "../../../fixtures/ethereum.json" with { type: "json" };
 import { midnightAbi, productAbi } from "./abi.generated.ts";
 import { address, fixedHex, json } from "./quote.ts";
+import { READ_MULTICALL, RPC_BATCH } from "./rpc-batch.ts";
 
 export const fixture = pinned;
 export const CORE = address(pinned.core);
@@ -78,7 +79,8 @@ export function marketId(market: Market): Hex {
 
 export function clientFor(url: string): PublicClient {
   return createPublicClient({
-    transport: http(url, { timeout: 30_000, retryCount: 2 }),
+    batch: { multicall: READ_MULTICALL },
+    transport: http(url, { timeout: 30_000, retryCount: 2, batch: RPC_BATCH }),
   });
 }
 
