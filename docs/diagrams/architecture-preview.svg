@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1960" height="1500" viewBox="0 0 1960 1500">
+<title>Morpho Midnight system architecture</title>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="context-stroke"/></marker></defs>
+<rect width="100%" height="100%" fill="white"/>
+<text x="45" y="62.0" font-size="32" font-family="Arial,sans-serif" text-anchor="start" fill="#24324b">01  System architecture</text>
+<text x="45" y="101.0" font-size="19" font-family="Arial,sans-serif" text-anchor="start" fill="#64748b">Morpho Midnight rolling-tenor lending • current repository • Ethereum / Base profiles</text>
+<rect x="35" y="130" width="1110" height="1120" rx="10" fill="#f5f7ff" stroke="#4263eb" stroke-width="1.5"/>
+<text x="590.0" y="697.5" font-size="20" font-family="Arial,sans-serif" text-anchor="middle" fill="#4263eb"></text>
+<text x="60" y="174.0" font-size="24" font-family="Arial,sans-serif" text-anchor="start" fill="#4263eb">OFFCHAIN  /  wallets, services and derived data</text>
+<rect x="1190" y="130" width="735" height="1120" rx="10" fill="#effaf5" stroke="#087f5b" stroke-width="1.5"/>
+<text x="1557.5" y="697.5" font-size="20" font-family="Arial,sans-serif" text-anchor="middle" fill="#087f5b"></text>
+<text x="1215" y="174.0" font-size="24" font-family="Arial,sans-serif" text-anchor="start" fill="#087f5b">ONCHAIN  /  selected chain</text>
+<rect x="70" y="220" width="315" height="120" rx="10" fill="#dbe4ff" stroke="#4263eb" stroke-width="1.5"/>
+<text x="227.5" y="275.0" font-size="20" font-family="Arial,sans-serif" text-anchor="middle" fill="#4263eb">Maker / taker wallets</text>
+<text x="227.5" y="300.0" font-size="20" font-family="Arial,sans-serif" text-anchor="middle" fill="#4263eb">React web + TypeScript CLI</text>
+<rect x="70" y="410" width="315" height="120" rx="10" fill="#edf2ff" stroke="#4263eb" stroke-width="1.5"/>
+<text x="227.5" y="454.25" font-size="18" font-family="Arial,sans-serif" text-anchor="middle" fill="#4263eb">Shared SDK</text>
+<text x="227.5" y="476.75" font-size="18" font-family="Arial,sans-serif" text-anchor="middle" fill="#4263eb">ABIs · quote digest · pricing</text>
+<text x="227.5" y="499.25" font-size="18" font-family="Arial,sans-serif" text-anchor="middle" fill="#4263eb">network profiles · chain reads</text>
+<rect x="520" y="220" width="350" height="135" rx="10" fill="#dbe4ff" stroke="#4263eb" stroke-width="1.5"/>
+<text x="695.0" y="270.0" font-size="20" font-family="Arial,sans-serif" text-anchor="middle" fill="#4263eb">Quote book HTTP service</text>
+<text x="695.0" y="295.0" font-size="20" font-family="Arial,sans-serif" text-anchor="middle" fill="#4263eb">Signed payload validation</text>
+<text x="695.0" y="320.0" font-size="20" font-family="Arial,sans-serif" text-anchor="middle" fill="#4263eb">Live budgets + reservations</text>
+<rect x="520" y="440" width="350" height="95" rx="10" fill="#edf2ff" stroke="#4263eb" stroke-width="1.5"/>
+<text x="695.0" y="483.0" font-size="18" font-family="Arial,sans-serif" text-anchor="middle" fill="#4263eb">Filesystem quote store</text>
+<text x="695.0" y="505.5" font-size="18" font-family="Arial,sans-serif" text-anchor="middle" fill="#4263eb">Signatures + publication metadata</text>
+<rect x="930" y="215" width="170" height="320" rx="10" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
+<text x="1015.0" y="358.375" font-size="19" font-family="Arial,sans-serif" text-anchor="middle" fill="#64748b">JSON-RPC</text>
+<text x="1015.0" y="382.125" font-size="19" font-family="Arial,sans-serif" text-anchor="middle" fill="#64748b">read / write</text>
+<text x="1015.0" y="405.875" font-size="19" font-family="Arial,sans-serif" text-anchor="middle" fill="#64748b">gateway</text>
+<rect x="520" y="620" width="350" height="110" rx="10" fill="#f3f0ff" stroke="#7048e8" stroke-width="1.5" stroke-dasharray="8 6"/>
+<text x="695.0" y="659.25" font-size="18" font-family="Arial,sans-serif" text-anchor="middle" fill="#7048e8">Optional local fork matcher</text>
+<text x="695.0" y="681.75" font-size="18" font-family="Arial,sans-serif" text-anchor="middle" fill="#7048e8">Price then publication priority</text>
+<text x="695.0" y="704.25" font-size="18" font-family="Arial,sans-serif" text-anchor="middle" fill="#7048e8">Relays matchQuotes()</text>
+<rect x="70" y="840" width="315" height="115" rx="10" fill="#edf2ff" stroke="#4263eb" stroke-width="1.5"/>
+<text x="227.5" y="881.75" font-size="18" font-family="Arial,sans-serif" text-anchor="middle" fill="#4263eb">Morpho public APIs</text>
+<text x="227.5" y="904.25" font-size="18" font-family="Arial,sans-serif" text-anchor="middle" fill="#4263eb">Blue catalog + reference markets</text>
+<text x="227.5" y="926.75" font-size="18" font-family="Arial,sans-serif" text-anchor="middle" fill="#4263eb">Public preview data</text>
+<rect x="520" y="840" width="350" height="115" rx="10" fill="#edf2ff" stroke="#4263eb" stroke-width="1.5"/>
+<text x="695.0" y="881.75" font-size="18" font-family="Arial,sans-serif" text-anchor="middle" fill="#4263eb">Catalog proxy / cache</text>
+<text x="695.0" y="904.25" font-size="18" font-family="Arial,sans-serif" text-anchor="middle" fill="#4263eb">/morpho/graphql</text>
+<text x="695.0" y="926.75" font-size="18" font-family="Arial,sans-serif" text-anchor="middle" fill="#4263eb">Shared request budget</text>
+<rect x="520" y="1070" width="350" height="115" rx="10" fill="#f3f0ff" stroke="#7048e8" stroke-width="1.5" stroke-dasharray="8 6"/>
+<text x="695.0" y="1111.75" font-size="18" font-family="Arial,sans-serif" text-anchor="middle" fill="#7048e8">Optional Envio indexer</text>
+<text x="695.0" y="1134.25" font-size="18" font-family="Arial,sans-serif" text-anchor="middle" fill="#7048e8">Filled logs → Postgres entities</text>
+<text x="695.0" y="1156.75" font-size="18" font-family="Arial,sans-serif" text-anchor="middle" fill="#7048e8">Hasura GraphQL history</text>
+<rect x="1240" y="220" width="620" height="120" rx="10" fill="#d3f9d8" stroke="#087f5b" stroke-width="1.5"/>
+<text x="1550.0" y="262.5" font-size="20" font-family="Arial,sans-serif" text-anchor="middle" fill="#087f5b">TermProduct</text>
+<text x="1550.0" y="287.5" font-size="20" font-family="Arial,sans-serif" text-anchor="middle" fill="#087f5b">EIP-712 quote + taker / budget / price checks</text>
+<text x="1550.0" y="312.5" font-size="20" font-family="Arial,sans-serif" text-anchor="middle" fill="#087f5b">Rolling maturity = execution timestamp + tenor</text>
+<rect x="1240" y="535" width="620" height="160" rx="10" fill="#b2f2bb" stroke="#087f5b" stroke-width="1.5"/>
+<text x="1550.0" y="585.0" font-size="20" font-family="Arial,sans-serif" text-anchor="middle" fill="#087f5b">Morpho Midnight core</text>
+<text x="1550.0" y="610.0" font-size="20" font-family="Arial,sans-serif" text-anchor="middle" fill="#087f5b">touchMarket() · supplyCollateral() · take()</text>
+<text x="1550.0" y="635.0" font-size="20" font-family="Arial,sans-serif" text-anchor="middle" fill="#087f5b">Native groups, fees, credit, debt, collateral</text>
+<text x="1550.0" y="660.0" font-size="20" font-family="Arial,sans-serif" text-anchor="middle" fill="#087f5b">repay() · withdraw() · liquidate()</text>
+<rect x="1240" y="840" width="285" height="115" rx="10" fill="#d3f9d8" stroke="#087f5b" stroke-width="1.5"/>
+<text x="1382.5" y="881.75" font-size="18" font-family="Arial,sans-serif" text-anchor="middle" fill="#087f5b">Official BlueBuyCallback</text>
+<text x="1382.5" y="904.25" font-size="18" font-family="Arial,sans-serif" text-anchor="middle" fill="#087f5b">Factory-selected address</text>
+<text x="1382.5" y="926.75" font-size="18" font-family="Arial,sans-serif" text-anchor="middle" fill="#087f5b">Signed maker + salt</text>
+<rect x="1570" y="840" width="290" height="115" rx="10" fill="#d3f9d8" stroke="#087f5b" stroke-width="1.5"/>
+<text x="1715.0" y="881.75" font-size="18" font-family="Arial,sans-serif" text-anchor="middle" fill="#087f5b">Morpho Blue</text>
+<text x="1715.0" y="904.25" font-size="18" font-family="Arial,sans-serif" text-anchor="middle" fill="#087f5b">Lender supply position</text>
+<text x="1715.0" y="926.75" font-size="18" font-family="Arial,sans-serif" text-anchor="middle" fill="#087f5b">Exact fill funding</text>
+<rect x="1240" y="1070" width="620" height="115" rx="10" fill="#effaf5" stroke="#087f5b" stroke-width="1.5"/>
+<text x="1550.0" y="1110.875" font-size="19" font-family="Arial,sans-serif" text-anchor="middle" fill="#087f5b">ERC-20 tokens + collateral oracle</text>
+<text x="1550.0" y="1134.625" font-size="19" font-family="Arial,sans-serif" text-anchor="middle" fill="#087f5b">Loan-token payments / allowances</text>
+<text x="1550.0" y="1158.375" font-size="19" font-family="Arial,sans-serif" text-anchor="middle" fill="#087f5b">Collateral custody and native health checks</text>
+<polyline points="385,275 520,275" fill="none" stroke="#4263eb" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="390" y="259.0" font-size="17" font-family="Arial,sans-serif" text-anchor="start" fill="#4263eb">sign / publish</text>
+<polyline points="695,355 695,440" fill="none" stroke="#4263eb" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="710" y="397.0" font-size="17" font-family="Arial,sans-serif" text-anchor="start" fill="#4263eb">persist</text>
+<polyline points="870,290 930,290" fill="none" stroke="#4263eb" stroke-width="1.5" marker-end="url(#arrow)"/>
+<polyline points="385,465 430,465 430,360 930,360" fill="none" stroke="#4263eb" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="450" y="350.0" font-size="17" font-family="Arial,sans-serif" text-anchor="start" fill="#4263eb">SDK-backed reads / signed transactions</text>
+<polyline points="1100,275 1240,275" fill="none" stroke="#087f5b" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="1120" y="259.0" font-size="17" font-family="Arial,sans-serif" text-anchor="start" fill="#087f5b">fill()</text>
+<polyline points="1550,340 1550,535" fill="none" stroke="#087f5b" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="1560" y="407.0" font-size="17" font-family="Arial,sans-serif" text-anchor="start" fill="#087f5b">touchMarket / collateral / take</text>
+<polyline points="1400,535 1400,340" fill="none" stroke="#d9480f" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="1210" y="472.0" font-size="17" font-family="Arial,sans-serif" text-anchor="start" fill="#d9480f">isRatified() callback</text>
+<polyline points="1100,465 1170,465 1170,615 1240,615" fill="none" stroke="#087f5b" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="830" y="573.0" font-size="17" font-family="Arial,sans-serif" text-anchor="start" fill="#087f5b">state reads / native wallet actions</text>
+<polyline points="695,620 695,570 930,570 930,510" fill="none" stroke="#7048e8" stroke-width="1.5" stroke-dasharray="8 6" marker-end="url(#arrow)"/>
+<text x="80" y="654.0" font-size="18" font-family="Arial,sans-serif" text-anchor="start" fill="#7048e8">Relayer enabled by dev-web-fork.mjs.</text>
+<text x="80" y="676.5" font-size="18" font-family="Arial,sans-serif" text-anchor="start" fill="#7048e8">Standalone book runs without a relayer.</text>
+<polyline points="520,900 385,900" fill="none" stroke="#4263eb" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="392" y="883.0" font-size="17" font-family="Arial,sans-serif" text-anchor="start" fill="#4263eb">read queries</text>
+<polyline points="1100,530 1130,530 1130,1035 695,1035 695,1070" fill="none" stroke="#7048e8" stroke-width="1.5" stroke-dasharray="8 6" marker-end="url(#arrow)"/>
+<text x="745" y="1019.0" font-size="17" font-family="Arial,sans-serif" text-anchor="start" fill="#7048e8">product logs via RPC</text>
+<polyline points="520,1115 465,1115 465,315 520,315" fill="none" stroke="#7048e8" stroke-width="1.5" stroke-dasharray="8 6" marker-end="url(#arrow)"/>
+<text x="395" y="1042.0" font-size="17" font-family="Arial,sans-serif" text-anchor="start" fill="#7048e8">history</text>
+<polyline points="1380,695 1380,840" fill="none" stroke="#087f5b" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="1400" y="770.0" font-size="17" font-family="Arial,sans-serif" text-anchor="start" fill="#087f5b">Blue bid callback</text>
+<polyline points="1525,895 1570,895" fill="none" stroke="#087f5b" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="1580" y="995.0" font-size="17" font-family="Arial,sans-serif" text-anchor="start" fill="#087f5b">withdraw exact buyer assets</text>
+<polyline points="1815,840 1815,755 1815,695" fill="none" stroke="#087f5b" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="1660" y="772.0" font-size="17" font-family="Arial,sans-serif" text-anchor="start" fill="#087f5b">fill funding</text>
+<polyline points="1550,695 1550,1070" fill="none" stroke="#087f5b" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="1570" y="1027.0" font-size="17" font-family="Arial,sans-serif" text-anchor="start" fill="#087f5b">transfers / health reads</text>
+<rect x="45" y="1280" width="1870" height="75" rx="10" fill="#f8fafc" stroke="#64748b" stroke-width="1.5"/>
+<text x="980.0" y="1324.25" font-size="18" font-family="Arial,sans-serif" text-anchor="middle" fill="#64748b">Solid = active call or dependency    Dashed = optional path    Orange = Midnight → TermProduct ratifier callback</text>
+<rect x="45" y="1370" width="1870" height="75" rx="10" fill="#f8fafc" stroke="#24324b" stroke-width="1.5"/>
+<text x="980.0" y="1403.0" font-size="18" font-family="Arial,sans-serif" text-anchor="middle" fill="#24324b">Midnight is authoritative for settlement and positions. Offchain reservations and execution history are derived views.</text>
+<text x="980.0" y="1425.5" font-size="18" font-family="Arial,sans-serif" text-anchor="middle" fill="#24324b">Each signature binds one chain and product; the architecture does not bridge funds between Ethereum and Base.</text>
+</svg>

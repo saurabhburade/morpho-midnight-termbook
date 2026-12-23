@@ -23,9 +23,15 @@ Each product connects to one Midnight core and an existing native market templat
 
 The launch allowlist is 30, 90, and 180 times 86,400 seconds. The deployment constructor installs the policy once. To add a tenor, deploy a new product with the new list. Users authorize it separately and sign quotes for its new EIP-712 domain. Outstanding positions settle directly on Midnight.
 
+## Fill confirmation
+
+Opening a fill confirmation calls `GET /fill-review` with the selected quote ID, taker, debt units, and reviewed assets. The backend orders compatible stored quotes by price and checks candidates at one fresh block until one can cover the full requested amount. Current funding, allowance, authorization, remaining budget, and execution terms determine each candidate's status. Unfillable candidates are returned with their current reason and skipped; the UI updates those rows. Temporary funding failures do not cancel the signed quote and are checked again on a later review. RPC failures stop validation rather than marking quotes invalid.
+
+Borrow fallback preserves the requested proceeds and recalculates debt; lend fallback preserves face value and recalculates payment. The modal checks fresh collateral pricing for borrowing. Confirm repeats candidate validation. A change of quote or settlement amount returns to review and requires another confirmation before any wallet transaction. With no full-size match, submission stops and asks the user to reduce the amount or retry. Token approvals and any Blue withdrawal precede the existing final fill simulation; execution can still revert if state changes before inclusion. This flow does not add event subscriptions or continuous maker polling.
+
 ## Signed quote
 
-The domain is `Morpho Midnight Term Product`, version `2`, with the connected chain ID and the TermProduct address. OpenZeppelin ECDSA verifies 65-byte EOA signatures and rejects malformed signatures and high-s malleability. The supported signers are EOAs.
+The domain is `Morpho Midnight Term Product`, version `3`, with the connected chain ID and the TermProduct address. OpenZeppelin ECDSA verifies 65-byte EOA signatures and rejects malformed signatures and high-s malleability. The supported signers are EOAs.
 
 | Field                | ABI type | Meaning                                                            |
 | -------------------- | -------- | ------------------------------------------------------------------ |
@@ -43,10 +49,21 @@ The domain is `Morpho Midnight Term Product`, version `2`, with the connected ch
 | `maxWeth`            | uint128  | Total WETH wei this ask can post across fills                      |
 | `blueMarketId`       | bytes32  | Blue funding market for lend bids. Zero selects wallet funding.    |
 | `revolving`          | bool     | Allow a wallet-funded lender to restore redeemed principal         |
+| `lockCollateral`     | bool     | Require quote-specific collateral escrow for a borrow ask          |
 
 The new quote type requires a new product deployment and fresh signatures. Use a separate book directory for the updated deployment.
 
 The group is `keccak256(abi.encode(keccak256("TermProduct.MidnightGroup.v1"), quoteDigest))`. An identical signed payload has the same group. Changing a signed term or salt opens an independent budget. Cancellation sets the native group consumption to `2^128 - 1`. The product reserves that value by capping normal quote budgets at `2^128 - 2`. It uses `maxUnits = 0` and derives remaining assets from `Midnight.consumed`. Cancellation and expiry close future fills. Settlement and collateral obligations from prior fills continue through their own markets.
+
+## Optional collateral escrow
+
+`lockCollateral` is a signed flag, permitted only for borrow asks. The default is false: collateral stays in the maker's wallet and is pulled at execution. With the flag true, the maker approves the product and calls `lockQuoteCollateral(quote)` before publication. The transaction is authorized by the maker directly; fills still require its signed quote. This deposits the unposted portion of `maxWeth` into escrow keyed by the quote digest. The call is idempotent and may fund a future quote, but rejects expired, cancelled, or exhausted quotes. Funds cannot be shared across digests or withdrawn while a quote remains open.
+
+Manual fills and automatic matches consume the same escrow, using each fill's upward-rounded collateral requirement. Locked quotes never fall back to wallet allowance. Failed settlement rolls back escrow consumption, posted accounting, and native collateral transfers together. The book reads `collateralEscrow(digest)` for locked quotes, labels their source Escrow, and excludes them from wallet collateral reservations.
+
+The maker calls `withdrawQuoteCollateral(quote, true)` to cancel the native quote group and atomically refund unused collateral. This requires Midnight authorization. With `cancel=false`, refunds require strict expiry (`timestamp > expiry`), native cancellation, or exhaustion of the loan budget. A maker who revokes product authorization can cancel directly on Midnight and then refund with `cancel=false`. Posted collateral remains in the native borrower position. Refunds always go to the maker; retries with an empty escrow return zero. Funding and refund events identify the digest, maker, and transferred amount.
+
+The web option stays disabled and unchecked; web publication rejects lock requests. Programmatic callers use the SDK quote schema and generated ABI. The new schema uses domain version 3 and requires a new product deployment, fresh signatures, and a separate quote-store directory. Existing version-2 deployments and their positions are not migrated. Escrow guarantees token availability, not execution health under changing oracle prices or authorization.
 
 ## Pricing and collateral
 
@@ -121,6 +138,18 @@ The deployment fixes the official chain-specific callback factory. The signed ma
 
 The book reads the official callback’s `buyerAssetsBound` at the quote snapshot and applies the remaining maker cap. The callback bound includes accrued Blue interest and limits withdrawals to available liquidity. Open quotes retain separate budgets even when they share one funding position. [Morpho callback documentation](https://docs.morpho.org/developers/midnight/concepts/callbacks/)
 
+### Blue quote reservations
+
+`GET /reserved?deployment=<id>&wallet=<maker>&side=bid&funding=blue&blueMarket=<marketId>` returns `withdrawable`, `reserved`, `availableToQuote`, a block `snapshot`, and `positions` grouped by callback salt. Amounts are strings in loan-token base units. Each position includes its `salt`, `callback`, `blueMarketId`, and the same three amounts. Without a salt, positions are discovered from stored quotes, including closed quotes with funds left in Blue. Add `salt=<bytes32>` to read one specific funding position directly from RPC even when no quote has been stored. An optional `tenor=<seconds>` selects the capacity-check maturity; it defaults to the deployment's first supported tenor. The existing wallet-funded request and its `{ reserved }` response are unchanged.
+
+Reservations sum the on-chain remaining budgets of unexpired, uncancelled Blue bids across configured products and tenors sharing the chain, Blue contract, factory, maker, market, and callback salt. Future quotes also reserve funds. All chain reads for a Blue accounting response use one block; stale snapshots and RPC failures fail closed. Available funds are `max(0, withdrawable - reserved)`. A confirmed fill lowers both the Blue funding capacity and the order's remaining reservation; no separate local balance deduction is made. Cancellation and expiry release the unfilled reservation.
+
+Blue quote publication checks capacity and persists the quote under a per-funding-position lock shared across products in the server process. Duplicate publication remains idempotent. Run one publishing server for a quote-store set; multiple publishing processes require a shared transactional lock/store. These are order-book reservations, not an on-chain lock on funds: external withdrawals and Blue liquidity changes can still make orders unfillable, and settlement remains authoritative.
+
+The limit and market lend confirmations offer two funding-source cards: Wallet shows the wallet balance, and Blue shows the selected deposit's unreserved amount available to quote. The lend limit ticket shows Wallet and Blue funding cards as its first field, including the wallet balance and selected Blue deposit’s unreserved funds. The selected source determines funding validation and is carried into quote review. Each picker uses its own radio group so the ticket and review do not interfere. Insufficient funding keeps review disabled and shows an error alert directly above the review button, while the amount input retains its normal styling. The order tickets do not show funding dropdowns. Confirmation enables submission only when the selected source can cover the reviewed amount. Choosing Wallet for a lend limit confirms a loan-token supply into the selected Blue market on behalf of the maker/salt callback, then signs and publishes a Blue-backed bid. The callback is created through the official factory when needed. The app checks unreserved wallet funds, approves Blue, simulates the supply, rejects zero-share deposits, waits for confirmation, and rechecks Blue capacity before publication. Retries reuse available funding for that salt and deposit only the shortfall. Blue share rounding can lower the signed cap by at most one loan-token base unit, keeping the wallet debit within the reviewed amount. Larger capacity deficits fail closed. Confirmed deposits remain in Blue if signing or publication fails; balances refresh on failure too. Cancellation and expiry leave unused funds earning variable Blue interest until withdrawn. Existing wallet-backed quotes retain their original settlement behavior. Blue-funded limits use existing unreserved Blue funds without depositing from the wallet. When multiple Blue deposits are known, the app selects the one with the largest available balance. Whole-position withdrawals through the app are blocked while any quote sharing that position remains reserved.
+
+For a market lend from Blue, the app rechecks the selected callback's unreserved balance, withdraws only the reviewed maximum payment to the wallet, waits for confirmation, then submits the normal fill. The review explains that these are separate transactions: a failed fill leaves withdrawn funds in the wallet. The fill also rechecks wallet-quote reservations before spending. The source selector does not change the market price or the reviewed payment limit.
+
 ### Maturity settlement
 
 ```mermaid
@@ -140,3 +169,99 @@ sequenceDiagram
 ```
 
 Maturity alone moves no funds. Redemption requires withdrawable liquidity in the relevant market. Health liquidation is available whenever the position is unhealthy. Post-maturity liquidation begins strictly after maturity, applies to outstanding debt at any health, and ramps the incentive over one hour. A liquidator must submit a transaction.
+
+### Morpho GraphQL cache
+
+The browser reads the Blue catalog through `POST /api/morpho/graphql`, proxied to the order-book server's `/morpho/graphql` endpoint. This endpoint accepts only the app's Blue-market read query for Ethereum and Base. Successful responses are cached by normalized chain and pagination variables for five minutes, with identical in-flight requests sharing one upstream call. The cache is bounded to 128 pages. Active catalog queries revalidate every five minutes and remain in the browser query cache for an hour between views.
+
+The backend process shares a rolling budget of 900 upstream requests per minute across all deployments, below the stated 1,000-request limit. Upstream 429 responses pause requests across cache keys according to `Retry-After` (60 seconds if absent). Cached successful responses remain available if a refresh fails or is rate limited, with a minimum 30-second retry backoff; failures never replace cached data. Responses expose `x-morpho-cache: hit`, `miss`, or `stale` for diagnostics. A cold rate-limited request receives HTTP 429 and a `Retry-After` header.
+
+The cache and request budget live in server memory. Multiple backend processes would need shared storage and rate-limit coordination to enforce one deployment-wide budget.
+
+### RPC read batching and development adapters
+
+SDK public clients, wallet read clients, and Wagmi use deployless Multicall3 to group compatible contract reads within an 8 ms window, with a 4 KiB calldata budget. Independent JSON-RPC reads share HTTP batches of up to 20 requests. Block snapshots remain separate, failed contract calls retain their individual errors, and viem keeps state-changing simulations outside the read multicall. Wallet signatures and transaction submissions retain their individual authorization paths.
+
+The development gateway accepts bounded batches of 1–100 allowlisted read methods and forwards them to Anvil as one JSON-RPC batch. Writes and signing are rejected inside a batch. Vite's local RPC adapter also supports gateways started before batching was added: it forwards individual validated reads when native batch support is unavailable, preserving each request ID, per-call errors, and origin checks. This allows the frontend to start batching without resetting an existing fork.
+
+Vite serves the same GraphQL cache handler as the order-book server before its API proxy. An existing fork gateway that predates `/morpho/graphql` therefore cannot route the catalog request through the deployment-selection gate and return the misleading HTTP 400 “Choose a deployment” error. This development adapter updates with Vite; production continues to use the order-book endpoint.
+
+Wallet-funded borrower publication reserves each open quote's remaining collateral
+cap (`maxWeth - wethPosted`), across tenors and books. `GET /reserved` returns
+`reserved` for the selected token/spender allowance, `balanceReserved` across all
+spenders sharing that chain/token/wallet, and the block-pinned balance, allowance
+and `availableToQuote`. Wallet bids consuming the same token also contribute to
+that wallet balance commitment. Cancelled, exhausted, expired and escrow-backed
+quotes do not reserve wallet collateral. Duplicate product/digest entries count
+once. Separate spenders never share allowance requirements.
+
+Both borrow entry points show committed, available and new collateral. Submission
+refreshes funding and approves the new amount plus the selected spender's existing
+commitments only when the existing allowance is insufficient. Borrow publication
+checks combined balance and allowance under a per-chain/token/wallet lock, then
+rechecks if the chain block changed before admission. Parallel tabs can still
+race approvals (a delayed ERC20 approval can overwrite a newer allowance) or receive a publication rejection; refreshing and retrying is
+required, rather than silently admitting an underfunded quote. Idempotent replays
+do not reserve funds twice. This lock is process-local: run one publishing server
+for every set of books sharing wallet funding, or introduce a shared transactional
+admission lock before running multiple writers. External transfers, approvals,
+previously signed off-book quotes and chain reorganizations can still invalidate
+funding after admission; settlement remains authoritative. No funds are locked
+on chain by these reservations.
+
+The publishing server runs expiry cleanup on startup and every 60 seconds
+(`BOOK_CLEANUP_INTERVAL_MS` overrides the interval), stopping its timer when the
+server closes. Sweeps do not overlap. Cleanup reads a fresh chain snapshot and
+archives only when chain time is strictly greater than quote expiry; unavailable
+or stale chains defer cleanup for that book without blocking other books.
+Active listings, fill review and wallet reservations filter expired quotes even
+between sweeps. Cleanup moves expired entries out of the active directory using
+a link-before-unlink operation. The archive retains signatures and publication
+metadata: digest lookup, order/fill history and idempotent publication still work
+after restart. Startup and backwards chain-time changes restore unexpired archive
+entries to the active directory. A crash between links leaves harmless duplicate
+references, deduplicated by digest. Temporary balance, allowance or health failures
+never trigger archival or cancellation; fill review skips those quotes and can
+select them again when funding/health recovers. Expiry cleanup sends no on-chain
+transactions and requires no maker signature.
+
+Portfolio positions form one list across the connected network's products, keyed
+by chain/core/native market to avoid counting the same native wallet position
+again through a second product. Empty balances are omitted. Loan asset and
+collateral asset filters apply to both flat position and quote lists. Positions
+sort by canonical maturity (soonest first) or opening (newest first); quotes sort
+by publication receipt time, expiry or rolling tenor. A pending quote's tenor is
+shown as days after fill, never as an already-open loan's maturity.
+
+Position `openedAt` is the first observed wallet execution in the native market.
+Envio already persists `WalletMarket.firstFillTimestamp` from the Filled log's
+block timestamp for both maker and taker, and stores canonical maturity alongside
+it. The position API reads those records and supplements them with RPC log/block
+reads for index lag or local forks without an indexer. It never substitutes quote
+publication time or browser time. Multiple fills retain the earliest observed
+opening; this is historical participation, not a reconstructed close/reopen
+lifecycle. Sources indexed from after an earlier fill cannot recover that earlier
+opening without backfill. Dates persist/reconstruct after browser/server reload;
+missing authoritative metadata remains Unknown.
+
+USD valuation requests only deduplicated loan/collateral assets present in actual
+positions, using Morpho Read API `/v0/tokens/{chainId}:{address}/price` and token
+metadata. Fork addresses map to their canonical source network. Up to four asset
+requests run concurrently, results cache for one minute, and provider timestamps
+older than 15 minutes are rejected. Missing prices or inconsistent decimals make
+the affected total unavailable; stablecoins are not assumed to equal one dollar.
+Integer amounts remain exact through decimal scaling before display conversion.
+USD estimates supplement token balances. Each borrow position's liquidation
+health still uses its own market oracle and LLTV. The overview's cumulative health
+factor is an informational ratio of summed oracle-derived borrowing capacity in
+USD to summed debt in USD, excluding lender credit. Its tooltip explains that
+markets liquidate independently; it does not imply portfolio-wide collateral
+netting. Missing pricing or oracle data makes this ratio unavailable.
+
+### Lending rate comparison
+
+Market lend amounts are total payment budgets, including execution fees. The UI derives debt units with the SDK's exact settlement rounding and caps spending by the selected funding source and native quote capacity. A full-cap payment preserves all remaining native units; maturity credit and net expected interest are outputs. Current fills select a single quote; the displayed effective fixed APY annualizes that execution's credit/payment ratio, not a fabricated multi-quote weighted rate. Limit-order APY is indicative until fill.
+
+The Blue supply benchmark uses the exact selected Blue market and source chain. The primary path reads fresh Morpho Read API market params/state and indexed-block timestamp, then uses `@morpho-org/blue-sdk` to calculate end-of-interval native supply APY at the API state timestamp, following Morpho's indexed-state recipe without double accrual. No trailing APY average is substituted. A six-second API timeout, unavailable/invalid/stale state, or unsupported market falls back to RPC. RPC verifies chain and market identity, pins params/state/IRM reads to one block, verifies the IRM interval-average borrow rate against the SDK, accrues once, and calculates end-of-interval supply APY including utilization and protocol fee. Unsupported/inconsistent IRMs fail closed for presentation. Unknown rates display unavailable, not zero. Rates exclude rewards and are indicative, not future-yield guarantees.
+
+The UI caches/revalidates benchmarks every minute and identifies source/block time; quotes may fill later at a different rate. Local forks map API reads to their canonical chain but RPC fallback reads the local fork and is labelled accordingly. Block-pinned RPC fallback is read-only and does not advance or reset the fork. Morpho's current calculation and APY conventions are documented at https://docs.morpho.org/developers/blue/tutorials/get-data/ and https://docs.morpho.org/learn/concepts/blue/irm/.
