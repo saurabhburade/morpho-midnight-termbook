@@ -7,6 +7,10 @@
     "node": "26.13.0"
   },
   "scripts": {
+    "prepare": "husky",
+    "precommit": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test",
+    "commitlint": "commitlint",
+    "audit:deps": "pnpm audit",
     "dev": "pnpm dev:fork",
     "dev:web": "pnpm --filter @midnight/web dev",
     "dev:fork": "node --env-file-if-exists=.env scripts/dev-web-fork.mjs",
@@ -39,7 +43,10 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
+    "@commitlint/cli": "21.3.0",
+    "@commitlint/config-conventional": "21.3.0",
     "@types/node": "26.6.11",
+    "husky": "9.1.7",
     "typescript": "5.9.3",
     "vitest": "5.1.2"
   },

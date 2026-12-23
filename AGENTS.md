@@ -67,6 +67,7 @@ pnpm indexer:check
 pnpm typecheck
 pnpm format:check
 pnpm lint
+pnpm precommit
 pnpm check
 ```
 
@@ -75,3 +76,9 @@ checks, offline tests, and unit gas snapshot verification. Fork validation is
 separate: `pnpm test:fork` and `pnpm test:fork:base` require their configured
 archive RPCs. See `docs/fork.md` for the fork runbook. Report which checks ran and
 any prerequisites that prevented validation.
+
+Husky runs `pnpm precommit` before commits and commitlint on commit messages.
+Use Conventional Commits, for example `fix(orderbook): release expired quotes`.
+`pnpm prepare` reinstalls hooks for an existing checkout. Run `pnpm audit:deps`
+for the workspace dependency advisory scan; see `docs/dependency-audit.md` for
+the recorded results and coverage limits.
