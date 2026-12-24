@@ -5,11 +5,11 @@
   "scripts": {
     "codegen": "envio codegen",
     "codegen:test": "envio codegen --config config.test.yaml",
-    "dev": "envio dev",
+    "dev": "node --env-file-if-exists=.env --import ./scripts/local-config.mjs node_modules/envio/bin.mjs dev",
     "start": "envio start",
     "typecheck": "tsc --noEmit",
     "test": "pnpm codegen:test && vitest run",
-    "check:base": "envio codegen --config config.base.cloud.yaml && tsc --noEmit",
+    "check:base": "node scripts/check-cloud-config.mjs && envio codegen --config config.yaml && tsc --noEmit",
     "check": "pnpm check:base && pnpm codegen:test && tsc --noEmit -p tsconfig.test.json && vitest run"
   },
   "dependencies": {

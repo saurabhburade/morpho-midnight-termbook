@@ -105,7 +105,7 @@ The book reads chain state and product logs through RPC. The CLI reads a positio
 
 [Architecture, signed quote schema and sequence diagrams](docs/architecture.md) · [Position discovery](docs/networks.md#position-discovery)
 
-The quote book reads TermProduct fill history from RPC logs by default. The optional Envio indexer stores that history in a GraphQL API. Use `pnpm indexer:dev` with Docker for an Anvil fork or `config.base.cloud.yaml` for the deployed Base product on Envio Cloud. `pnpm indexer:check` verifies the handlers offline. [Indexer setup](apps/indexer/README.md) · [Optional Fly integration](docs/base-poc.md#2-envio-cloud-for-enabled-products)
+The quote book reads TermProduct fill history from RPC logs by default. The optional Envio indexer stores that history in a GraphQL API. Use `pnpm indexer:dev` with Docker for an Anvil fork or the default `config.yaml` for the deployed Base product on Envio Cloud. `pnpm indexer:check` verifies the handlers offline. [Indexer setup](apps/indexer/README.md) · [Optional Fly integration](docs/base-poc.md#2-envio-cloud-for-enabled-products)
 
 ## Verified networks
 

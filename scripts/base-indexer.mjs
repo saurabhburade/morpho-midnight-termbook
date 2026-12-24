@@ -85,7 +85,7 @@ const env = {
 };
 const child = spawn(
   process.execPath,
-  ["node_modules/envio/bin.mjs", "start", "--config", "config.yaml"],
+  ["node_modules/envio/bin.mjs", "start", "--config", "config.local.yaml"],
   { cwd: "apps/indexer", env, stdio: ["ignore", "pipe", "pipe"] },
 );
 for (const stream of [child.stdout, child.stderr])

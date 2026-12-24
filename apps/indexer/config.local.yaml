@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=./node_modules/envio/evm.schema.json
+name: midnight-term-product
+description: TermProduct fill history and wallet market discovery
+ecosystem: evm
+address_format: lowercase
+disable_default_cross_chain: true
+rollback_on_reorg: true
+contracts:
+  - name: TermProduct
+    abi_file_path: abis/TermProduct.json
+    events:
+      - event: Filled
+        field_selection:
+          transaction_fields:
+            - hash
+chains:
+  - id: ${ENVIO_CHAIN_ID:-31337}
+    start_block: ${ENVIO_PRODUCT_FROM_BLOCK:-0}
+    max_reorg_depth: 200
+    rpc:
+      - url: ${ENVIO_RPC_URL:-http://127.0.0.1:8545}
+        for: sync
+    contracts:
+      - name: TermProduct
+        address: "${ENVIO_PRODUCT_ADDRESS}"
