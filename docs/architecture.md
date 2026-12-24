@@ -19,7 +19,15 @@ The service stores and distributes signed payloads. A caller selects and submits
 
 ## Market and tenor policy
 
-Each product connects to one Midnight core and an existing native market template. The constructor checks the template ID and the chosen wrapped collateral. Midnight stores the canonical market under an ID that commits to the chain and every field. The product reads that canonical data and sets the maturity to `block.timestamp + tenor`. A local fork also rebinds `Market.chainId` to its signing chain. Same-timestamp fills aggregate in that native market. The `Filled` event attributes individual fills. [Network specifications](networks.md)
+Deploy once per chain with `TermProduct(core, initialTenors, factory)`. The official callback factory supplies the Blue address and must reference the same Midnight core. The constructor creates an immutable, stateless MarketResolver. There is no market registry, configuration role or registration call.
+
+The maker signs `tradingMarketId`. The resolver reads Blue’s `idToMarketParams`, recomputes the ID from all five ABI fields including IRM, checks deployed token and oracle code, and requires a positive LLTV below one WAD enabled by Midnight. It copies the exact loan, collateral, oracle and LLTV. The derived Midnight market has one collateral at index zero, the current chain and core, and maturity equal to the execution timestamp plus tenor. Midnight validates the resulting market on touch and enforces health on settlement. The SDK independently reconstructs the market and checks its native ID. No existing Midnight market is required.
+
+**Risk policy for v4.** The liquidation cursor is 0.3 WAD, consistent with the two verified network fixtures. The core must enable it. Both gates are zero. The recovery close factor threshold is zero in raw loan units. This keeps the health-recovery limit active without assigning an invented USD value to an unknown token. A liquidator can be forced to leave a small balance that may be uneconomic to service. The Ethereum fork tests exercise the rejection of a full mild-health liquidation, successful partial recovery, funding rollback and the distinct overdue path. Review this trade-off before production. This is a product policy, independent of Morpho’s [mempool threshold recommendations](https://docs.morpho.org/developers/midnight/concepts/collateral-health-liquidations/).
+
+The EIP-712 domain binds chain and product. `policyHash` is the Keccak hash of the UTF-8 string `Blue.singleCollateral.cursor=300000000000000000.rcf=0.gates=0.v1`. The contract checks it against POLICY_HASH. Both quotes must agree on tradingMarketId, policyHash and tenor for automatic matching. A different Blue funding ID is permitted for a bid with the same loan asset. The signed trading ID always determines the native market. Two Blue IDs differing only in the IRM can converge to identical Midnight terms at the same maturity. Native balances then aggregate by design. Quote budgets and chart attribution remain separate through the signed ID and digest.
+
+Blue is permissionless. A canonical ID proves how a token and oracle are configured, not their economic quality. A manipulated oracle, nonstandard token or missing liquidator coverage can cause losses. Verify token behavior, pricing scale and market liquidity before listing or signing. Exact transfer checks reject incompatible balance changes. The app requires readable ERC-20 metadata. The protocol may reject unsupported LLTVs, disabled cursors, failed prices or unhealthy fills. The public catalog and app listing policy are independent of settlement.
 
 The launch allowlist is 30, 90, and 180 times 86,400 seconds. The deployment constructor installs the policy once. To add a tenor, deploy a new product with the new list. Users authorize it separately and sign quotes for its new EIP-712 domain. Outstanding positions settle directly on Midnight.
 
@@ -31,25 +39,26 @@ Borrow fallback preserves the requested proceeds and recalculates debt; lend fal
 
 ## Signed quote
 
-The domain is `Morpho Midnight Term Product`, version `3`, with the connected chain ID and the TermProduct address. OpenZeppelin ECDSA verifies 65-byte EOA signatures and rejects malformed signatures and high-s malleability. The supported signers are EOAs.
+The domain is `Morpho Midnight Term Product`, version `4`, with the connected chain ID and the TermProduct address. OpenZeppelin ECDSA verifies 65-byte EOA signatures and rejects malformed signatures and high-s malleability. The supported signers are EOAs.
 
-| Field                | ABI type | Meaning                                                            |
-| -------------------- | -------- | ------------------------------------------------------------------ |
-| `maker`              | address  | Quote signer and maker position owner                              |
-| `buy`                | bool     | True for lend bid, false for borrow ask                            |
-| `tenor`              | uint32   | Lifetime of each fill in seconds                                   |
-| `start`, `expiry`    | uint64   | Inclusive execution timestamp window                               |
-| `tick`               | uint16   | Exact signed grid price                                            |
-| `maxAssets`          | uint128  | Total maker-side raw USDC budget                                   |
-| `continuousFeeCap`   | uint32   | Maximum accepted native continuous fee per second in WAD precision |
-| `allowedTaker`       | address  | Zero for open, otherwise a specific caller                         |
-| `templateCommitment` | bytes32  | Canonical native market ID                                         |
-| `salt`               | bytes32  | Maker-chosen quote identity input                                  |
-| `wethPerUnitWad`     | uint128  | WETH wei per debt unit scaled by 10¹⁸                              |
-| `maxWeth`            | uint128  | Total WETH wei this ask can post across fills                      |
-| `blueMarketId`       | bytes32  | Blue funding market for lend bids. Zero selects wallet funding.    |
-| `revolving`          | bool     | Allow a wallet-funded lender to restore redeemed principal         |
-| `lockCollateral`     | bool     | Require quote-specific collateral escrow for a borrow ask          |
+| Field                  | ABI type | Meaning                                                            |
+| ---------------------- | -------- | ------------------------------------------------------------------ |
+| `tradingMarketId`      | bytes32  | Canonical Blue ID for settlement                                   |
+| `maker`                | address  | Quote signer and maker position owner                              |
+| `buy`                  | bool     | True for lend bid, false for borrow ask                            |
+| `tenor`                | uint32   | Lifetime of each fill in seconds                                   |
+| `start`, `expiry`      | uint64   | Inclusive execution timestamp window                               |
+| `tick`                 | uint16   | Exact signed grid price                                            |
+| `maxAssets`            | uint128  | Total maker-side raw loan-token budget                             |
+| `continuousFeeCap`     | uint32   | Maximum accepted native continuous fee per second in WAD precision |
+| `allowedTaker`         | address  | Zero for open, otherwise a specific caller                         |
+| `policyHash`           | bytes32  | Immutable risk policy commitment                                   |
+| `salt`                 | bytes32  | Maker-chosen quote identity input                                  |
+| `collateralPerUnitWad` | uint128  | raw collateral units per debt unit scaled by 10¹⁸                  |
+| `maxCollateral`        | uint128  | Total raw collateral units this ask can post across fills          |
+| `blueMarketId`         | bytes32  | Blue funding market for lend bids. Zero selects wallet funding.    |
+| `revolving`            | bool     | Allow a wallet-funded lender to restore redeemed principal         |
+| `lockCollateral`       | bool     | Require quote-specific collateral escrow for a borrow ask          |
 
 The new quote type requires a new product deployment and fresh signatures. Use a separate book directory for the updated deployment.
 
@@ -57,13 +66,13 @@ The group is `keccak256(abi.encode(keccak256("TermProduct.MidnightGroup.v1"), qu
 
 ## Optional collateral escrow
 
-`lockCollateral` is a signed flag, permitted only for borrow asks. The default is false: collateral stays in the maker's wallet and is pulled at execution. With the flag true, the maker approves the product and calls `lockQuoteCollateral(quote)` before publication. The transaction is authorized by the maker directly; fills still require its signed quote. This deposits the unposted portion of `maxWeth` into escrow keyed by the quote digest. The call is idempotent and may fund a future quote, but rejects expired, cancelled, or exhausted quotes. Funds cannot be shared across digests or withdrawn while a quote remains open.
+`lockCollateral` is a signed flag, permitted only for borrow asks. The default is false: collateral stays in the maker's wallet and is pulled at execution. With the flag true, the maker approves the product and calls `lockQuoteCollateral(quote)` before publication. The transaction is authorized by the maker directly; fills still require its signed quote. This deposits the unposted portion of `maxCollateral` into escrow keyed by the quote digest. The call is idempotent and may fund a future quote, but rejects expired, cancelled, or exhausted quotes. Funds cannot be shared across digests or withdrawn while a quote remains open.
 
 Manual fills and automatic matches consume the same escrow, using each fill's upward-rounded collateral requirement. Locked quotes never fall back to wallet allowance. Failed settlement rolls back escrow consumption, posted accounting, and native collateral transfers together. The book reads `collateralEscrow(digest)` for locked quotes, labels their source Escrow, and excludes them from wallet collateral reservations.
 
 The maker calls `withdrawQuoteCollateral(quote, true)` to cancel the native quote group and atomically refund unused collateral. This requires Midnight authorization. With `cancel=false`, refunds require strict expiry (`timestamp > expiry`), native cancellation, or exhaustion of the loan budget. A maker who revokes product authorization can cancel directly on Midnight and then refund with `cancel=false`. Posted collateral remains in the native borrower position. Refunds always go to the maker; retries with an empty escrow return zero. Funding and refund events identify the digest, maker, and transferred amount.
 
-The web option stays disabled and unchecked; web publication rejects lock requests. Programmatic callers use the SDK quote schema and generated ABI. The new schema uses domain version 3 and requires a new product deployment, fresh signatures, and a separate quote-store directory. Existing version-2 deployments and their positions are not migrated. Escrow guarantees token availability, not execution health under changing oracle prices or authorization.
+The web option stays disabled and unchecked; web publication rejects lock requests. Programmatic callers use the SDK quote schema and generated ABI. The new schema uses domain version 4 and requires a new product deployment, fresh signatures, and a separate quote-store directory. Earlier deployments and their positions are not migrated. Escrow guarantees token availability, not execution health under changing oracle prices or authorization.
 
 ## Pricing and collateral
 
@@ -73,9 +82,9 @@ Only the maker can call `redeemAndReplenish(quote, marketId, units)`. Midnight p
 
 Debt and credit units use the raw loan-token scale. Settlement uses the deployed TickLib’s integer prices in WAD precision, tenor-dependent native settlement fee, and native side-specific rounding. A bid floors both transfers, using the tick price for the buyer and tick price minus fee for the seller. An ask ceilings both transfers, using tick price plus fee for the buyer and tick price for the seller. Bid caps measure what the maker pays and ask caps measure what the maker receives. The native core pulls the difference into its settlement fee balance. Zero settlement reverts. A budget or funding remainder that cannot produce positive assets at the live fee and grid is shown as dust.
 
-The optional APR input proposes the lowest accessible tick whose price is at least the target price. The CLI displays the signed price and simple annualized indicated APR using 365 days. Its quoted APR excludes fees and settlement rounding. The onchain bound is a minimum net USDC amount for a bid taker or maximum USDC cost for an ask taker, evaluated on actual settlement. The current market’s tick spacing and continuous fee apply even if an offer was signed earlier.
+The optional APR input proposes the lowest accessible tick whose price is at least the target price. The CLI displays the signed price and simple annualized indicated APR using 365 days. Its quoted APR excludes fees and settlement rounding. The onchain bound is a minimum net loan-token amount for a bid taker or maximum loan-token cost for an ask taker, evaluated on actual settlement. The current market’s tick spacing and continuous fee apply even if an offer was signed earlier.
 
-An ask posts `ceil(units × wethPerUnitWad / 10^18)` WETH wei per fill, with checked uint128 cap accounting. Each fill rounds independently, so total WETH can be up to one wei per additional fill above rounding the aggregate once. The WETH cap measures total posted over the quote’s life, including WETH withdrawn following settlement. An over-allocated amount belongs to the borrower’s native position. Insufficient collateral at the execution oracle price reverts the entire fill.
+An ask posts `ceil(units × collateralPerUnitWad / 10^18)` raw collateral units per fill, with checked uint128 cap accounting. Each fill rounds independently, so total collateral can be up to one raw unit per additional fill above rounding the aggregate once. The collateral cap measures total posted over the quote’s life, including collateral withdrawn following settlement. An over-allocated amount belongs to the borrower’s native position. Insufficient collateral at the execution oracle price reverts the entire fill.
 
 ## Authorization and settlement
 
@@ -86,7 +95,7 @@ Midnight authorization is broad at the core. Review the specific TermProduct add
 | Wallet-funded bid lender                         | TermProduct ratifier                               | USDC to Midnight                   | Credit                          |
 | Blue-funded bid lender                           | TermProduct ratifier                               | Loan token to Blue for supply      | Blue supply and Midnight credit |
 | Bid borrower                                     | TermProduct as take caller and collateral supplier | Selected collateral to TermProduct | Debt and collateral             |
-| Ask borrower                                     | TermProduct ratifier and collateral supplier       | WETH to TermProduct                | Debt and collateral             |
+| Ask borrower                                     | TermProduct ratifier and collateral supplier       | collateral tokens to TermProduct   | Debt and collateral             |
 | Ask lender                                       | TermProduct as take caller                         | USDC to TermProduct                | Credit                          |
 | Native repayer/liquidator                        | Own wallet pays directly                           | USDC to Midnight                   | Repayment or collateral seizure |
 | Lender redemption/borrower collateral withdrawal | Own wallet acts directly                           | None                               | Existing position               |
@@ -119,11 +128,11 @@ sequenceDiagram
     participant L as Lender taker
     participant P as TermProduct
     participant M as Midnight
-    B->>P: Approve WETH for signed collateral terms
+    B->>P: Approve collateral tokens for signed collateral terms
     L->>P: Fill units and maximum cost
     P->>M: Touch execution maturity
-    P->>B: Pull rounded WETH under signed cap
-    P->>M: Supply WETH for borrower
+    P->>B: Pull rounded collateral tokens under signed cap
+    P->>M: Supply collateral tokens for borrower
     P->>L: Pull exact loan token payment
     P->>M: Take callback-free sell offer
     M->>P: Ratify and pull approved payment
@@ -134,9 +143,11 @@ sequenceDiagram
 
 ### Blue-funded bid
 
-The deployment fixes the official chain-specific callback factory. The signed maker and salt identify the registered callback, and the signed `blueMarketId` binds the canonical Blue parameters. The product reconstructs and ratifies both callback fields. It verifies that the Blue loan token matches the Midnight template. During the same fill transaction, Midnight invokes the callback and the callback withdraws the exact buyer assets from its Blue supply position. The borrower receives the proceeds and the lender receives Midnight credit. The product verifies the unchanged lender wallet balance and reconciles the core’s, borrower’s and product’s loan-token deltas.
+The deployment fixes the official chain-specific callback factory. The signed maker and salt identify the registered callback, and the signed `blueMarketId` binds the canonical Blue parameters. The product reconstructs and ratifies both callback fields. It verifies that the Blue loan token matches the resolved Midnight loan token. During the same fill transaction, Midnight invokes the callback and the callback withdraws the exact buyer assets from its Blue supply position. The borrower receives the proceeds and the lender receives Midnight credit. The product verifies the unchanged lender wallet balance and reconciles the core’s, borrower’s and product’s loan-token deltas.
 
 The book reads the official callback’s `buyerAssetsBound` at the quote snapshot and applies the remaining maker cap. The callback bound includes accrued Blue interest and limits withdrawals to available liquidity. Open quotes retain separate budgets even when they share one funding position. [Morpho callback documentation](https://docs.morpho.org/developers/midnight/concepts/callbacks/)
+
+Portfolio Positions shows supplies tied to published quotes, including archived quotes, as open-term Morpho Blue positions with a variable APR. `GET /blue-funding-sources?chainId=<id>&wallet=<address>` discovers the funding sources. The browser reads callback shares and accrued market state at one block per Blue market. It counts each callback balance once and adds the supplied assets to Total lent. Filled Midnight positions are labeled Fixed and retain their own maturities.
 
 ### Blue quote reservations
 
@@ -172,7 +183,7 @@ Maturity alone moves no funds. Redemption requires withdrawable liquidity in the
 
 ### Morpho GraphQL cache
 
-The browser reads the Blue catalog through `POST /api/morpho/graphql`, proxied to the order-book server's `/morpho/graphql` endpoint. This endpoint accepts only the app's Blue-market read query for Ethereum and Base. Successful responses are cached by normalized chain and pagination variables for five minutes, with identical in-flight requests sharing one upstream call. The cache is bounded to 128 pages. Active catalog queries revalidate every five minutes and remain in the browser query cache for an hour between views.
+The browser reads its ordered market list from [markets.ts](../apps/web/src/config/markets.ts). Deployment responses annotate matching entries. The quote server retains `POST /morpho/graphql` for other consumers. This endpoint accepts only the app's Blue-market read query for Ethereum and Base. Successful responses are cached by normalized chain and pagination variables for five minutes, with identical in-flight requests sharing one upstream call. The cache is bounded to 128 pages.
 
 The backend process shares a rolling budget of 900 upstream requests per minute across all deployments, below the stated 1,000-request limit. Upstream 429 responses pause requests across cache keys according to `Retry-After` (60 seconds if absent). Cached successful responses remain available if a refresh fails or is rate limited, with a minimum 30-second retry backoff; failures never replace cached data. Responses expose `x-morpho-cache: hit`, `miss`, or `stale` for diagnostics. A cold rate-limited request receives HTTP 429 and a `Retry-After` header.
 
@@ -187,7 +198,7 @@ The development gateway accepts bounded batches of 1–100 allowlisted read meth
 Vite serves the same GraphQL cache handler as the order-book server before its API proxy. An existing fork gateway that predates `/morpho/graphql` therefore cannot route the catalog request through the deployment-selection gate and return the misleading HTTP 400 “Choose a deployment” error. This development adapter updates with Vite; production continues to use the order-book endpoint.
 
 Wallet-funded borrower publication reserves each open quote's remaining collateral
-cap (`maxWeth - wethPosted`), across tenors and books. `GET /reserved` returns
+cap (`maxCollateral - collateralPosted`), across tenors and books. `GET /reserved` returns
 `reserved` for the selected token/spender allowance, `balanceReserved` across all
 spenders sharing that chain/token/wallet, and the block-pinned balance, allowance
 and `availableToQuote`. Wallet bids consuming the same token also contribute to
@@ -251,6 +262,9 @@ requests run concurrently, results cache for one minute, and provider timestamps
 older than 15 minutes are rejected. Missing prices or inconsistent decimals make
 the affected total unavailable; stablecoins are not assumed to equal one dollar.
 Integer amounts remain exact through decimal scaling before display conversion.
+The positions table rounds collateral amounts for display and shows the exact
+token balance on hover.
+
 USD estimates supplement token balances. Each borrow position's liquidation
 health still uses its own market oracle and LLTV. The overview's cumulative health
 factor is an informational ratio of summed oracle-derived borrowing capacity in

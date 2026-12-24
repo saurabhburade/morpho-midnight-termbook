@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { zeroAddress, type Address, type Hex } from "viem";
 import {
+  CANCELLATION,
   digestQuote,
   json,
   NO_BLUE_MARKET,
@@ -9,7 +10,7 @@ import {
 import type { Deployment } from "./market";
 import type { WalletSession } from "./wallet-config";
 import type { TransactionState } from "./transaction";
-import { fillQuote, publishQuote } from "./wallet";
+import { fillQuote, manageQuote, publishQuote } from "./wallet";
 
 const state = vi.hoisted(() => ({
   balance: 0n,
@@ -17,6 +18,10 @@ const state = vi.hoisted(() => ({
   callback: "",
   publishFails: false,
   reserved: "0",
+  sharedBlueReservation: "0",
+  quoteCancelled: false,
+  bookQuote: undefined as Quote | undefined,
+  fundingBlock: "10",
   allowance: 100000n,
   roundingLoss: 0n,
   sign: vi.fn(),
@@ -60,7 +65,8 @@ const deployment: Deployment = {
   canonicalChainId: 1,
   core: addr(1),
   product: addr(2),
-  template: id(3),
+  tradingMarketId: id(15),
+  policyHash: id(3),
   tenors: [2592000],
   loanToken: addr(4),
   loanSymbol: "USDC",
@@ -87,15 +93,30 @@ const quote: Quote = {
   maxAssets: 10000n,
   continuousFeeCap: 0,
   allowedTaker: zeroAddress,
-  templateCommitment: deployment.template,
+  tradingMarketId: deployment.tradingMarketId,
+  policyHash: deployment.policyHash,
   salt: id(11),
-  wethPerUnitWad: 1n,
-  maxWeth: 10000n,
+  collateralPerUnitWad: 1n,
+  maxCollateral: 10000n,
   blueMarketId: NO_BLUE_MARKET,
   revolving: false,
   lockCollateral: false,
 };
 const digest = digestQuote(deployment.chainId, deployment.product, quote);
+const blueBid: Quote = {
+  ...quote,
+  maker: account,
+  buy: true,
+  salt: source.salt,
+  collateralPerUnitWad: 0n,
+  maxCollateral: 0n,
+  blueMarketId: source.market,
+};
+const blueBidDigest = digestQuote(
+  deployment.chainId,
+  deployment.product,
+  blueBid,
+);
 const session = {
   account,
   provider: { request: vi.fn() },
@@ -109,6 +130,10 @@ beforeEach(() => {
   state.callback = addr(0);
   state.publishFails = false;
   state.reserved = "0";
+  state.sharedBlueReservation = "0";
+  state.quoteCancelled = false;
+  state.bookQuote = undefined;
+  state.fundingBlock = "10";
   state.allowance = 100000n;
   state.roundingLoss = 0n;
   state.sign.mockResolvedValue(`0x${"00".repeat(65)}`);
@@ -127,6 +152,9 @@ beforeEach(() => {
       if (functionName === "balanceOf") return state.balance;
       if (functionName === "isAuthorized") return true;
       if (functionName === "allowance") return state.allowance;
+      if (functionName === "position") return [3000n, 0n, 0n];
+      if (functionName === "quoteStatus")
+        return [blueBidDigest, id(14), 0n, 6000n, state.quoteCancelled];
       throw new Error(`Unexpected read ${functionName}`);
     },
   );
@@ -160,15 +188,22 @@ beforeEach(() => {
           BigInt(state.available) + (args[1] as bigint) - state.roundingLoss,
         );
       }
-      if (functionName === "withdraw") state.balance += args[1] as bigint;
+      if (functionName === "withdraw")
+        state.balance += args[1] === 0n ? 2000n : (args[1] as bigint);
       return id(state.writes.length);
     },
   );
-  state.receipt.mockImplementation(async ({ hash }: { hash: Hex }) => ({
-    status: "success",
-    transactionHash: hash,
-    logs: [],
-  }));
+  state.receipt
+    .mockReset()
+    .mockImplementation(async ({ hash }: { hash: Hex }) => {
+      if (state.writes.at(-1) === "setConsumed") state.quoteCancelled = true;
+      return {
+        status: "success",
+        transactionHash: hash,
+        blockNumber: 10n,
+        logs: [],
+      };
+    });
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {
@@ -180,28 +215,39 @@ beforeEach(() => {
         return new Response(
           json({
             id: digest,
-            signed: { quote, signature: `0x${"00".repeat(65)}` },
+            signed: {
+              quote: state.bookQuote ?? quote,
+              signature: `0x${"00".repeat(65)}`,
+            },
           }),
         );
-      if (url.includes("funding=blue"))
+      if (url.includes("funding=blue")) {
+        const withdrawable = BigInt(state.available) + 6000n;
+        const reserved = state.quoteCancelled
+          ? BigInt(state.sharedBlueReservation)
+          : 6000n;
+        const availableToQuote =
+          withdrawable > reserved ? withdrawable - reserved : 0n;
+        const amounts = { withdrawable, reserved, availableToQuote };
         return new Response(
           json({
-            snapshot: { blockNumber: "10", timestamp: "100", stale: false },
-            withdrawable: String(BigInt(state.available) + 6000n),
-            reserved: "6000",
-            availableToQuote: state.available,
+            snapshot: {
+              blockNumber: state.fundingBlock,
+              timestamp: "100",
+              stale: false,
+            },
+            ...amounts,
             positions: [
               {
                 salt: source.salt,
                 callback: source.callback,
                 blueMarketId: source.market,
-                withdrawable: "10000",
-                reserved: "6000",
-                availableToQuote: state.available,
+                ...amounts,
               },
             ],
           }),
         );
+      }
       return new Response(
         json({
           snapshot: { blockNumber: "10", timestamp: "100", stale: false },
@@ -295,7 +341,7 @@ test("a Blue-funded limit cannot silently deposit wallet funds when the Blue bal
         blueMarket: source.market,
         salt: source.salt,
         collateralPerUnitWad: 0n,
-        maxWeth: "",
+        maxCollateral: "",
       },
       () => {},
     ),
@@ -313,7 +359,7 @@ const walletLimit = {
   blueMarket: source.market,
   salt: source.salt,
   collateralPerUnitWad: 0n,
-  maxWeth: "",
+  maxCollateral: "",
 } as const;
 
 test("wallet limits deposit into the selected Blue market before publishing a Blue-backed quote", async () => {
@@ -478,7 +524,7 @@ test("borrow publication rejects missing collateral before approval or signing",
       {
         ...walletLimit,
         buy: false,
-        maxWeth: "0.25",
+        maxCollateral: "0.25",
         collateralPerUnitWad: 1000000000000000000n,
       },
       () => {},
@@ -502,7 +548,7 @@ test("borrow publication checks raw collateral units for an 8-decimal token and 
   const input = {
     ...walletLimit,
     buy: false,
-    maxWeth: "0.25",
+    maxCollateral: "0.25",
     collateralPerUnitWad: 1000000000000000000n,
   };
   state.balance = 24999999n;
@@ -525,7 +571,7 @@ test("collateral lock requests cannot silently publish a wallet-backed quote", a
       {
         ...walletLimit,
         buy: false,
-        maxWeth: "0.25",
+        maxCollateral: "0.25",
         collateralPerUnitWad: 1000000000000000000n,
         lockCollateral: true,
       },
@@ -540,7 +586,7 @@ test("collateral lock requests cannot silently publish a wallet-backed quote", a
 const borrowLimit = {
   ...walletLimit,
   buy: false,
-  maxWeth: "0.000000000000002",
+  maxCollateral: "0.000000000000002",
   collateralPerUnitWad: 1000000000000000000n,
 };
 test("borrow approval includes existing commitments without lowering sufficient allowance", async () => {
@@ -567,4 +613,127 @@ test("borrow publication rejects aggregate overcommitment before signing", async
     publishQuote(deployment, session, borrowLimit, () => {}),
   ).rejects.toThrow("Insufficient unreserved wallet collateral");
   expect(state.sign).not.toHaveBeenCalled();
+});
+
+test("direct revolving wallet bids approve only the incremental budget plus reservations, without a Blue deposit", async () => {
+  state.balance = 3000n;
+  state.reserved = "500";
+  state.allowance = 100n;
+  await publishQuote(
+    deployment,
+    session,
+    { ...walletLimit, directWallet: true, revolving: true },
+    () => {},
+  );
+  expect(state.writes).toEqual(["approve"]);
+  expect(state.write.mock.calls[0][0].args).toEqual([deployment.core, 2500n]);
+  expect(state.sign.mock.calls[0][0].message).toMatchObject({
+    blueMarketId: NO_BLUE_MARKET,
+    revolving: true,
+    maxAssets: 2000n,
+  });
+});
+
+test("cancel and withdraw confirms cancellation before withdrawing Blue shares to the maker", async () => {
+  state.bookQuote = blueBid;
+  state.callback = source.callback;
+  const progress: TransactionState[] = [];
+  await expect(
+    manageQuote(
+      deployment,
+      session,
+      blueBidDigest,
+      "cancel-and-withdraw",
+      (step) => progress.push(step),
+    ),
+  ).resolves.toBe(id(2));
+  expect(state.writes).toEqual(["setConsumed", "withdraw"]);
+  expect(state.write.mock.calls[0][0]).toMatchObject({
+    args: [id(14), CANCELLATION, account],
+  });
+  expect(state.write.mock.calls[1][0]).toMatchObject({
+    args: [{}, 0n, 3000n, source.callback, account],
+  });
+  expect(state.balance).toBe(2000n);
+  expect(progress).toContainEqual(
+    expect.objectContaining({
+      phase: "confirming",
+      hash: id(2),
+      completedSteps: [{ label: "Cancel quote", hash: id(1) }],
+    }),
+  );
+});
+
+test("a reverted cancellation never submits a Blue withdrawal", async () => {
+  state.bookQuote = blueBid;
+  state.callback = source.callback;
+  state.receipt.mockResolvedValueOnce({
+    status: "reverted",
+    transactionHash: id(1),
+  });
+  await expect(
+    manageQuote(
+      deployment,
+      session,
+      blueBidDigest,
+      "cancel-and-withdraw",
+      () => {},
+    ),
+  ).rejects.toThrow("reverted");
+  expect(state.writes).toEqual(["setConsumed"]);
+});
+
+test("withdrawal waits for a current funding snapshot and respects other quotes sharing the deposit", async () => {
+  state.bookQuote = blueBid;
+  state.callback = source.callback;
+  state.fundingBlock = "9";
+  await expect(
+    manageQuote(
+      deployment,
+      session,
+      blueBidDigest,
+      "cancel-and-withdraw",
+      () => {},
+    ),
+  ).rejects.toThrow("catching up");
+  expect(state.writes).toEqual(["setConsumed"]);
+
+  state.fundingBlock = "10";
+  state.sharedBlueReservation = "1000";
+  await expect(
+    manageQuote(
+      deployment,
+      session,
+      blueBidDigest,
+      "cancel-and-withdraw",
+      () => {},
+    ),
+  ).rejects.toThrow("sharing this Blue funding position");
+  expect(state.writes).toEqual(["setConsumed"]);
+
+  state.sharedBlueReservation = "0";
+  await expect(
+    manageQuote(
+      deployment,
+      session,
+      blueBidDigest,
+      "cancel-and-withdraw",
+      () => {},
+    ),
+  ).resolves.toBe(id(2));
+  expect(state.writes).toEqual(["setConsumed", "withdraw"]);
+});
+
+test("cancel-only releases Blue funds for a new quote without a withdrawal or deposit", async () => {
+  state.bookQuote = blueBid;
+  state.callback = source.callback;
+  state.available = "0";
+  const newQuote = { ...walletLimit, funding: "blue" } as const;
+  await expect(
+    publishQuote(deployment, session, newQuote, () => {}),
+  ).rejects.toThrow("Insufficient unreserved funds");
+  await manageQuote(deployment, session, blueBidDigest, "cancel", () => {});
+  await publishQuote(deployment, session, newQuote, () => {});
+  expect(state.writes).toEqual(["setConsumed"]);
+  expect(state.sign).toHaveBeenCalledTimes(1);
 });

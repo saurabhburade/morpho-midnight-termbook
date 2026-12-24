@@ -2,7 +2,7 @@
 pragma solidity 0.8.34;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {IMidnight, Market} from "midnight/interfaces/IMidnight.sol";
+import {IMidnight, Market, CollateralParams} from "midnight/interfaces/IMidnight.sol";
 import {IdLib} from "midnight/libraries/IdLib.sol";
 import {TermProduct} from "../src/TermProduct.sol";
 import {IBlueBuyCallbackFactory} from "../src/interfaces/IBlueFunding.sol";
@@ -16,6 +16,7 @@ contract BaseForkTest is TestBase {
     IERC20 private constant BASE_USDC = IERC20(0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913);
     address private constant BASE_WETH = 0x4200000000000000000000000000000000000006;
     address private constant USDC_HOLDER = 0x4e65fE4DbA92790696d040ac24Aa414708F5c0AB;
+    bytes32 private constant BASE_TRADE = 0x8793cf302b8ffd655ab97bd1c695dbd967807e8367a65cb2f4edaf1380ba1bda;
     bytes32 private constant BASE_TEMPLATE = 0x9489f29b589b92d28733ab15135ce6d9c4b5e64413db4326956447a3de1fc098;
     uint64 private constant BASE_TIME = 1796890495;
 
@@ -25,7 +26,7 @@ contract BaseForkTest is TestBase {
         _eq(block.timestamp, BASE_TIME);
         _eq(address(BASE_CORE).codehash, 0x94dfc372cddf727c3cb9649ffab79f400260e1f50c380324e4ad0cf5ab29d9a7);
         _actors();
-        product = new TermProduct(BASE_CORE, BASE_TEMPLATE, BASE_WETH, _tenors(), BASE_BLUE_FACTORY);
+        product = new TermProduct(BASE_CORE, _tenors(), BASE_BLUE_FACTORY);
 
         vm.prank(USDC_HOLDER);
         require(BASE_USDC.transfer(lender, 20_000e6));
@@ -69,8 +70,43 @@ contract BaseForkTest is TestBase {
 
         Market memory expected = BASE_CORE.toMarket(BASE_TEMPLATE);
         _eq(IdLib.toId(expected), BASE_TEMPLATE);
+        CollateralParams[] memory onlyWeth = new CollateralParams[](1);
+        onlyWeth[0] = expected.collateralParams[0];
+        expected.collateralParams = onlyWeth;
+        expected.rcfThreshold = 0;
         expected.maturity = BASE_TIME + 1 + ask.tenor;
         _eq(keccak256(abi.encode(BASE_CORE.toMarket(second))), keccak256(abi.encode(expected)));
+    }
+
+    function testBaseTwoMarketsSameProductAndOracleBound() public {
+        bytes32 btcTrade = 0x9103c3b4e834476c9a62ea009ba2c884ee42e94e6e314a26f04d312434191836;
+        IERC20 btc = IERC20(0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf);
+        Market memory alternate =
+            product.marketAt(0xec8f703608706128baf101d3c3358550a42f6c3f886136e1792ade4ad2eaf6f4, 90 days, BASE_TIME);
+        require(
+            alternate.collateralParams[0].oracle
+                != product.marketAt(btcTrade, 90 days, BASE_TIME).collateralParams[0].oracle
+        );
+        TermProduct.Quote memory bid = _baseQuote(true);
+        bytes memory signature = _signature(bid);
+        vm.prank(borrower);
+        (bytes32 ethId,,) = product.fill(bid, signature, TermProduct.FillRequest(100e6, 1, 0, 1 ether));
+        // Pinned fork only. The test borrower receives 0.1 cbBTC in eight-decimal units.
+        address holder = address(product.blue());
+        vm.prank(holder);
+        require(btc.transfer(borrower, 1e7));
+        vm.prank(borrower);
+        require(btc.approve(address(product), 1e7));
+        TermProduct.Quote memory ask = _baseQuote(false);
+        ask.tradingMarketId = btcTrade;
+        ask.collateralPerUnitWad = 1e17;
+        ask.maxCollateral = 1e7;
+        (bytes32 btcId,,) = _fill(ask, lender, 100e6, 0);
+        require(ethId != btcId);
+        _eq(BASE_CORE.collateral(btcId, borrower, 0), 1e7);
+        _eq(BASE_CORE.collateral(ethId, borrower, 0), 1 ether);
+        _eq(BASE_CORE.credit(ethId, lender), 100e6);
+        _eq(BASE_CORE.credit(btcId, lender), 100e6);
     }
 
     function testCustomTenorsPreviewUsesNativeFees() public {
@@ -78,21 +114,21 @@ contract BaseForkTest is TestBase {
         terms[0] = 14 days;
         terms[1] = 45 days;
         terms[2] = 120 days;
-        TermProduct custom = new TermProduct(BASE_CORE, BASE_TEMPLATE, BASE_WETH, terms, BASE_BLUE_FACTORY);
+        TermProduct custom = new TermProduct(BASE_CORE, terms, BASE_BLUE_FACTORY);
         _eq(keccak256(abi.encode(custom.tenors())), keccak256(abi.encode(terms)));
         require(!custom.isTenorAllowed(90 days));
 
         for (uint256 i; i < terms.length; ++i) {
-            bytes32 id = IdLib.toId(custom.marketAt(terms[i], BASE_TIME));
+            bytes32 id = IdLib.toId(custom.marketAt(BASE_TRADE, terms[i], BASE_TIME));
             _eq(BASE_CORE.tickSpacing(id), 0);
-            TermProduct.MarketTerms memory preview = custom.marketTerms(terms[i], BASE_TIME);
+            TermProduct.MarketTerms memory preview = custom.marketTerms(BASE_TRADE, terms[i], BASE_TIME);
             require(!preview.initialized);
             _eq(preview.marketId, id);
             _eq(preview.maturity, BASE_TIME + terms[i]);
             _eq(preview.settlementFee, BASE_CORE.settlementFee(id, terms[i]));
             _eq(preview.continuousFee, BASE_CORE.continuousFee(id));
             _eq(preview.tickSpacing, BASE_CORE.tickSpacing(id));
-            require(custom.marketTerms(terms[i], BASE_TIME).initialized);
+            require(custom.marketTerms(BASE_TRADE, terms[i], BASE_TIME).initialized);
         }
     }
 
@@ -118,7 +154,7 @@ contract BaseForkTest is TestBase {
 
     function _baseQuote(bool buy) private view returns (TermProduct.Quote memory quote) {
         quote = _quote(buy);
-        quote.templateCommitment = BASE_TEMPLATE;
+        quote.tradingMarketId = BASE_TRADE;
         quote.start = BASE_TIME;
         quote.expiry = BASE_TIME + 6 hours;
         quote.continuousFeeCap = type(uint32).max;

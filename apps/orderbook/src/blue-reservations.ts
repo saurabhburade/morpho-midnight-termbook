@@ -1,6 +1,8 @@
 import { type Address, type Hex, zeroAddress } from "viem";
 import {
   blueFactoryAbi,
+  NO_BLUE_MARKET,
+  networks,
   productConfig,
   readBlueMarket,
   type Quote,
@@ -18,6 +20,53 @@ export function blueBooks(book: Book, books: readonly Book[]) {
       same(other.blueFactory, d.blueFactory) &&
       same(other.market.loanToken, d.market.loanToken),
   );
+}
+
+export async function blueFundingSources(
+  books: readonly Book[],
+  chainId: number,
+  wallet: Address,
+) {
+  const entries = await Promise.all(
+    books
+      .filter(({ deployment }) => deployment.chainId === chainId)
+      .map(async ({ deployment: d, store }) => {
+        const profile = {
+          chainId,
+          canonicalChainId: networks[d.network].chainId,
+          network: d.network,
+          loanToken: d.market.loanToken,
+          loanSymbol: d.loanSymbol,
+          loanDecimals: d.loanDecimals,
+        };
+        return (await store.all()).flatMap(({ signed: { quote } }) =>
+          quote.buy &&
+          same(quote.maker, wallet) &&
+          quote.blueMarketId !== NO_BLUE_MARKET &&
+          quote.tradingMarketId === d.tradingMarketId &&
+          quote.policyHash === d.policyHash
+            ? [
+                {
+                  profile,
+                  factory: d.blueFactory,
+                  marketId: quote.blueMarketId,
+                  salt: quote.salt,
+                },
+              ]
+            : [],
+        );
+      }),
+  );
+  return [
+    ...new Map(
+      entries
+        .flat()
+        .map((row) => [
+          `${row.factory}/${row.marketId}/${row.salt}`.toLowerCase(),
+          row,
+        ]),
+    ).values(),
+  ];
 }
 
 // Serialize the capacity check and durable publication across products in this
@@ -120,10 +169,11 @@ export async function blueReservations(
           maxAssets: 0n,
           continuousFeeCap: 0,
           allowedTaker: zeroAddress,
-          templateCommitment: book.deployment.template,
+          tradingMarketId: book.deployment.tradingMarketId,
+          policyHash: book.deployment.policyHash,
           salt: positionSalt,
-          wethPerUnitWad: 0n,
-          maxWeth: 0n,
+          collateralPerUnitWad: 0n,
+          maxCollateral: 0n,
           blueMarketId,
           revolving: false,
           lockCollateral: false,

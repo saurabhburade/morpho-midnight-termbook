@@ -19,15 +19,18 @@ import {
 export function PortfolioTableSkeleton({
   view,
   framed = true,
+  showPositionRate = false,
 }: {
   view: "positions" | "quotes";
   framed?: boolean;
+  showPositionRate?: boolean;
 }) {
   const columns =
     view === "positions"
       ? [
           "Position",
           "Amount",
+          ...(showPositionRate ? ["Rate"] : []),
           "Maturity",
           "Collateral",
           "Health factor",

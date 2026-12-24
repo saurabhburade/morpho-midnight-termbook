@@ -21,8 +21,8 @@ chains:
       - name: TermProduct
         address: "${ENVIO_ETHEREUM_PRODUCT_ADDRESS}"
   - id: 8453
-    start_block: ${ENVIO_BASE_FROM_BLOCK}
+    start_block: ${ENVIO_BASE_FROM_BLOCK:-74577535}
     max_reorg_depth: 200
     contracts:
       - name: TermProduct
-        address: "${ENVIO_BASE_PRODUCT_ADDRESS}"
+        address: "${ENVIO_BASE_PRODUCT_ADDRESS:-0x818950783F5E8135Eab848a695518763c24e9625}"

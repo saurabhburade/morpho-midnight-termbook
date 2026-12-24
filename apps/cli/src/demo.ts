@@ -19,12 +19,12 @@ import { QuoteStore } from "../../orderbook/src/store.ts";
 import {
   CORE,
   DAY,
-  TEMPLATE,
   USDC,
   WETH,
   address,
   clientFor,
   fixture,
+  fixedHex,
   json,
   loopbackUrl,
   midnightAbi,
@@ -115,7 +115,7 @@ try {
     chain: null,
     abi: productAbi,
     bytecode: artifact.bytecode.object,
-    args: [CORE, TEMPLATE, WETH, fixture.tenors, address(fixture.blueFactory)],
+    args: [CORE, fixture.tenors, address(fixture.blueFactory)],
   });
   const deployment = await receiptInfo(client, deploy);
   const product = deployment.receipt.contractAddress;
@@ -125,10 +125,18 @@ try {
   const store = new QuoteStore(directory);
   const marketDeployment = await readDeployment(client, {
     network: "ethereum",
+    tradingMarketId: fixedHex(fixture.demoBlueMarket, 32),
     chainId: 31337,
     product,
   });
-  const book = new Book(client, marketDeployment, store, deployment.block);
+  // This isolated historical replay advances Anvil time explicitly, independent of wall time.
+  const book = new Book(
+    client,
+    marketDeployment,
+    store,
+    deployment.block,
+    (1n << 64n) - 1n,
+  );
   const server = createBookServer(book).listen(0, "127.0.0.1");
   await once(server, "listening");
   const listening = server.address();
@@ -153,6 +161,8 @@ try {
       [
         "apps/cli/src/cli.ts",
         ...args.map(String),
+        "--trading-market",
+        fixture.demoBlueMarket,
         ...(human ? [] : ["--json"]),
       ],
       {
@@ -231,7 +241,7 @@ try {
     }
     console.log("WETH deposits and product authorizations confirmed.");
     for (const [actor, token, spender, amount] of [
-      [maker, "usdc", "core", 100_000n * dollar],
+      [maker, "usdc", "core", 101_000n * dollar],
       [borrower1, "weth", "product", 65n * ether],
       [borrower2, "weth", "product", 60n * ether],
       [askMaker, "weth", "product", 10n * ether],
@@ -312,6 +322,16 @@ try {
       salt(11),
       "--publish",
     ]);
+    // Admission requires funding. Revoke only after publication to exercise live status.
+    await cli(liquidator, [
+      "approve",
+      "--token",
+      "usdc",
+      "--spender",
+      "core",
+      "--amount",
+      1000n * dollar,
+    ]);
     const unbacked = await cli(liquidator, [
       "sign",
       "lend",
@@ -326,6 +346,15 @@ try {
       "--salt",
       salt(12),
       "--publish",
+    ]);
+    await cli(liquidator, [
+      "approve",
+      "--token",
+      "usdc",
+      "--spender",
+      "core",
+      "--amount",
+      0,
     ]);
     const books = await cli(null, ["book"]);
     assert.deepEqual(
@@ -342,6 +371,7 @@ try {
     const terms = await previewMarketTerms(
       client,
       product,
+      marketDeployment.tradingMarketId,
       tenor,
       (await client.getBlock()).timestamp,
     );
@@ -486,7 +516,7 @@ try {
       "--market",
       firstMarket,
       "--index",
-      1,
+      0,
       "--amount",
       65n * ether,
     ]);
@@ -513,7 +543,7 @@ try {
       "--units",
       healthy.debt,
       "--index",
-      1,
+      0,
       "--post",
     ];
     await assert.rejects(
@@ -561,10 +591,9 @@ try {
     assert.equal(recovered?.state.status, "cancelled");
     assert.equal(recovered?.fills.length, 1);
     log("cancelledAskAfterBookRestart", recovered);
-    assert.equal(
-      (await cli(null, ["book", "--tenor", 30]))[0].bids[0].id,
-      future.id,
-    );
+    // The replay advanced past maturity. Expired quotes leave the active list but retain digest lookup.
+    assert.equal((await cli(null, ["book", "--tenor", 30]))[0].bids.length, 0);
+    assert.equal((await restarted.get(future.id))?.state.status, "expired");
 
     assert(validSetterBytecode(await client.getCode({ address: SETTER })));
     for (const actor of [maker, askMaker]) {
@@ -676,7 +705,7 @@ try {
           {
             units: 4_000n * dollar,
             assetLimit: 4_000n * dollar,
-            collateralIndex: 1,
+            collateralIndex: 0,
             collateralAssets: 5n * ether,
           },
         ],
@@ -720,7 +749,7 @@ try {
         {
           units: 4_000n * dollar,
           assetLimit: 4_000n * dollar,
-          collateralIndex: 1,
+          collateralIndex: 0,
           collateralAssets: 5n * ether,
         },
       ] as const;
@@ -764,7 +793,7 @@ try {
       "--blue-market",
       blueMarket,
       "--amount",
-      5_000n * dollar,
+      5_001n * dollar, // Allow for rounding down when minting Blue shares.
       "--salt",
       `0x${"b1".repeat(32)}`,
     ]);

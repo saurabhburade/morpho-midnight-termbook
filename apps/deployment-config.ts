@@ -1,9 +1,12 @@
+import {
+  readChainFile,
+  resolveChains,
+} from "../packages/sdk/src/chain-config.ts";
 import { readFile } from "node:fs/promises";
 import {
   type DeploymentSelection,
   type Network,
   address,
-  fixedHex,
   networks,
   uint,
 } from "../packages/sdk/src/index.ts";
@@ -69,8 +72,7 @@ export function parseProfiles(value: unknown, env = process.env): Profile[] {
       network,
       chainId,
       product,
-      template:
-        row.template === undefined ? undefined : fixedHex(row.template, 32),
+
       readRpc: rpc(row.readRpcEnv, env),
       writeRpc:
         row.writeRpcEnv === undefined
@@ -102,4 +104,12 @@ export function selectProfile(
       `Choose --deployment from ${profiles.map((entry) => entry.id).join(", ")}`,
     );
   return profile;
+}
+
+export async function listedIds(network: Network) {
+  return (
+    resolveChains(await readChainFile(), process.env, true).find(
+      (row) => row.network === network,
+    )?.blueMarketIds ?? []
+  );
 }

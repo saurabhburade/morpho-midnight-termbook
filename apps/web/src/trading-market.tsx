@@ -1,7 +1,8 @@
 import { formatUnits } from "viem";
 import { MidnightTicket, type Draft } from "./midnight-ticket";
 import { MidnightAccount } from "./midnight-account";
-import { depthRows, rateLabel } from "./midnight-order";
+import { rateLabel } from "./book-depth";
+import { depthRows } from "./midnight-order";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
 import {
@@ -72,7 +73,7 @@ function PublicBookLevels({
               })
             }
             className="book-level"
-            key={level.tick}
+            key={level.label}
             style={
               {
                 "--depth": largest
@@ -81,8 +82,8 @@ function PublicBookLevels({
               } as CSSProperties
             }
           >
-            <strong>{rateLabel(level.apr)}</strong>
-            <BookAmount value={level.assets} decimals={decimals} fixed />
+            <strong>{level.label}</strong>
+            <BookAmount value={level.size} decimals={decimals} fixed />
             <BookAmount value={level.total} decimals={decimals} fixed />
           </button>
         ))
@@ -121,7 +122,7 @@ export function TradingMarket({
   forkTicket?: ReactNode;
 }) {
   const midnight = useQuery({
-    ...midnightCatalog(chainId),
+    ...midnightCatalog(selected),
     enabled: !!selected && !deployment,
     refetchInterval: 60000,
   });
@@ -137,13 +138,13 @@ export function TradingMarket({
   const seconds = market ? market.maturity - now : 0;
   const [draft, change] = useState<Draft>({
     type: "market",
-    side: "borrow",
+    side: "lend",
     value: "",
   });
 
   const marketId = market?.market_id;
   const book = useQuery({
-    queryKey: ["midnight-book", marketId],
+    queryKey: ["midnight-book", chainId, marketId],
     queryFn: marketId
       ? ({ signal }) => readMarketBook(marketId, signal)
       : skipToken,
@@ -163,8 +164,10 @@ export function TradingMarket({
   const bids = depthRows(book.data?.bids ?? [], seconds);
   const asks = depthRows(book.data?.asks ?? [], seconds);
   const total = (bids.at(-1)?.total ?? 0n) + (asks.at(-1)?.total ?? 0n);
-  const bid = bids[0]?.apr,
-    ask = asks[0]?.apr;
+  const bestBid = bids[0]?.entries[0];
+  const bestAsk = asks[0]?.entries[0];
+  const bid = bestBid?.apr;
+  const ask = bestAsk?.apr;
   const spread = bid != null && ask != null ? bid - ask : null;
   const publicView = loading || (!!selected && !deployment);
   const pending = loading || (publicView && midnight.isPending);
@@ -215,7 +218,7 @@ export function TradingMarket({
                   {loadingBook ? (
                     <span className="market-placeholder" />
                   ) : (
-                    rateLabel(bids[0]?.apr ?? null)
+                    rateLabel(bid ?? null)
                   )}
                 </dd>
               </div>
@@ -225,7 +228,7 @@ export function TradingMarket({
                   {loadingBook ? (
                     <span className="market-placeholder" />
                   ) : (
-                    rateLabel(asks[0]?.apr ?? null)
+                    rateLabel(ask ?? null)
                   )}
                 </dd>
               </div>
@@ -263,7 +266,7 @@ export function TradingMarket({
   const marketChart =
     forkChart ??
     (pending || market ? (
-      <MarketLineChart market={market} />
+      <MarketLineChart chainId={chainId} market={market} />
     ) : selected ? (
       <div className="book-empty holdings-empty" role="status">
         <strong>
@@ -359,7 +362,7 @@ export function TradingMarket({
       top={
         book.isError
           ? undefined
-          : (draft.side === "borrow" ? bids : asks)[0]?.price
+          : (draft.side === "borrow" ? bestBid : bestAsk)?.price
       }
     />
   ) : (

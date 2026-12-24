@@ -6,6 +6,8 @@ import { MorphingText } from "@/components/morphing-text";
 import { Token } from "./token";
 import { short } from "./market";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import type { Hex } from "viem";
+import { base, mainnet } from "viem/chains";
 import type { TransactionState } from "./transaction";
 
 const phases = {
@@ -57,7 +59,36 @@ function StatusIcon({
   );
 }
 
-export function TransactionStatus({ state }: { state: TransactionState }) {
+function TransactionHash({ hash, chainId }: { hash: Hex; chainId: number }) {
+  const explorer =
+    chainId === base.id
+      ? base.blockExplorers.default
+      : chainId === mainnet.id
+        ? mainnet.blockExplorers.default
+        : undefined;
+  const label = <code title={hash}>{short(hash)}</code>;
+  return explorer ? (
+    <a
+      className="transaction-hash-link"
+      href={`${explorer.url}/tx/${hash}`}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label={`Open transaction ${short(hash)} on ${explorer.name} (new tab)`}
+    >
+      {label}
+    </a>
+  ) : (
+    label
+  );
+}
+
+export function TransactionStatus({
+  state,
+  chainId,
+}: {
+  state: TransactionState;
+  chainId: number;
+}) {
   const reducedMotion = useReducedMotion();
   const layoutTransition = {
     duration: reducedMotion ? 0 : 0.25,
@@ -98,7 +129,7 @@ export function TransactionStatus({ state }: { state: TransactionState }) {
               <StatusIcon state="done" />
               <span className="transaction-step-name">{step.label}</span>
               <span className="transaction-step-meta">
-                <code title={step.hash}>{short(step.hash)}</code>
+                <TransactionHash hash={step.hash} chainId={chainId} />
                 <strong>Completed</strong>
               </span>
             </motion.li>
@@ -119,7 +150,7 @@ export function TransactionStatus({ state }: { state: TransactionState }) {
           </span>
           <span className="transaction-step-meta">
             {state.hash ? (
-              <code title={state.hash}>{short(state.hash)}</code>
+              <TransactionHash hash={state.hash} chainId={chainId} />
             ) : null}
             <strong>
               <MorphingText
@@ -197,7 +228,9 @@ function PositionPanel({
 export function TransactionDialog({
   open,
   title,
+  className,
   state,
+  chainId,
   busy,
   summary,
   hero,
@@ -207,6 +240,8 @@ export function TransactionDialog({
   onConfirm,
   onDone,
   doneLabel,
+  confirmLabel = "Confirm",
+  dismissLabel,
   children,
   actionDisabled = false,
   navigation,
@@ -215,7 +250,9 @@ export function TransactionDialog({
 }: {
   open: boolean;
   title: string;
+  className?: string;
   state: TransactionState;
+  chainId: number;
   busy: boolean;
   summary: TransactionSummaryItem[];
   hero?: { label: string; amount: string; symbol: string };
@@ -225,6 +262,8 @@ export function TransactionDialog({
   onConfirm: () => void;
   onDone: () => void;
   doneLabel: string;
+  confirmLabel?: string;
+  dismissLabel?: string;
   children?: ReactNode;
   actionDisabled?: boolean;
   navigation?: ReactNode;
@@ -299,16 +338,24 @@ export function TransactionDialog({
     <ConfirmationDialog
       open={open}
       title={title}
+      className={className}
       description="Verify the details before submitting this action."
       busy={busy}
       done={done}
       actionDisabled={actionDisabled || (!review && !retry)}
-      confirmLabel={retry ? "Review again" : "Confirm"}
+      confirmLabel={retry ? "Review again" : confirmLabel}
+      secondaryAction={
+        dismissLabel ? { label: dismissLabel, onClick: onClose } : undefined
+      }
       onConfirm={onConfirm}
       onClose={onClose}
       onCloseComplete={onCloseComplete}
       successAction={{ label: doneLabel, onClick: onDone }}
-      status={review ? undefined : <TransactionStatus state={state} />}
+      status={
+        review ? undefined : (
+          <TransactionStatus state={state} chainId={chainId} />
+        )
+      }
     >
       {navigation}
       {hero ? (

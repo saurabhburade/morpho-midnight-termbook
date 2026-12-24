@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Market, MarketParams } from "@morpho-org/blue-sdk";
-import type { PublicClient } from "viem";
+import { type PublicClient, zeroAddress } from "viem";
+import { readPortfolioBlueSupply } from "./portfolio-blue";
 import {
   readApiSupplyRate,
   readBlueSupplyRate,
@@ -111,6 +112,69 @@ function rpc() {
   return { client: client as unknown as PublicClient, readContract, initial };
 }
 afterEach(() => vi.unstubAllGlobals());
+
+it("values a shared Portfolio Blue balance once using accrued shares at the rate block", async () => {
+  const { client, readContract, initial } = rpc();
+  const stateRead = readContract.getMockImplementation();
+  const wallet = params.loanToken;
+  const callback = params.oracle;
+  const shares = 2_000_000n;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({
+        chainId: profile.chainId,
+        sources: [
+          params.id,
+          `0x${"12".repeat(32)}`,
+          `0x${"34".repeat(32)}`,
+        ].map((salt) => ({
+          profile,
+          factory: params.irm,
+          marketId: params.id,
+          salt,
+        })),
+      }),
+    ),
+  );
+  const reads = vi.fn(
+    async (args: {
+      functionName: string;
+      args: string[];
+      blockNumber: bigint;
+    }) => {
+      expect(args.blockNumber).toBe(123n);
+      if (args.functionName === "callbackOf") {
+        expect(args.args[0]).toBe(wallet);
+        return args.args[1].endsWith("34") ? zeroAddress : callback;
+      }
+      if (args.functionName === "position") {
+        expect(args.args).toEqual([params.id, callback]);
+        return [shares, 0n, 0n];
+      }
+      return stateRead?.(args);
+    },
+  );
+  Object.assign(client, { readContract: reads });
+  const result = await readPortfolioBlueSupply(
+    profile.chainId,
+    wallet,
+    client,
+    signal(),
+  );
+  expect(result.unavailable).toBe(false);
+  expect(result.positions).toMatchObject([
+    {
+      marketId: params.id,
+      assets: initial.accrueInterest(timestamp).toSupplyAssets(shares),
+      apr: expect.any(Number),
+    },
+  ]);
+  expect(result.positions[0].apr).toBeGreaterThan(0);
+  expect(
+    reads.mock.calls.filter(([args]) => args.functionName === "position"),
+  ).toHaveLength(1);
+});
 
 describe("current Blue supply APR benchmark", () => {
   it("uses fresh current API state with canonical source chain and official SDK APR, not an average", async () => {

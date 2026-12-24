@@ -1,2 +1,2 @@
-UnitGasTest:testGas_VerifyAskSignature() (gas: 28966)
-UnitGasTest:testGas_VerifyBidSignature() (gas: 28811)
+UnitGasTest:testGas_VerifyAskSignature() (gas: 52280)
+UnitGasTest:testGas_VerifyBidSignature() (gas: 52124)

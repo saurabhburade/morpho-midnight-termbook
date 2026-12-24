@@ -28,7 +28,7 @@ abstract contract ForkBase is TestBase {
         _eq(address(MIDNIGHT).codehash, 0x94dfc372cddf727c3cb9649ffab79f400260e1f50c380324e4ad0cf5ab29d9a7);
         _eq(keccak256(abi.encode(MIDNIGHT.toMarket(TEMPLATE))), keccak256(abi.encode(_canonical())));
         _actors();
-        product = new TermProduct(MIDNIGHT, TEMPLATE, WETH, _tenors(), ETH_BLUE_FACTORY);
+        product = new TermProduct(MIDNIGHT, _tenors(), ETH_BLUE_FACTORY);
         _fund(lender);
         _fund(borrower);
         _fund(third);
@@ -50,7 +50,7 @@ abstract contract ForkBase is TestBase {
     }
 
     function _target(uint32 tenor) internal view returns (Market memory market, bytes32 id) {
-        market = product.marketAt(tenor, block.timestamp);
+        market = product.marketAt(TRADE, tenor, block.timestamp);
         id = IdLib.toId(market);
     }
 
@@ -96,8 +96,8 @@ abstract contract ForkBase is TestBase {
                 MIDNIGHT.debt(id, maker),
                 MIDNIGHT.credit(id, taker),
                 MIDNIGHT.debt(id, taker),
-                MIDNIGHT.collateral(id, maker, 1),
-                MIDNIGHT.collateral(id, taker, 1),
+                MIDNIGHT.collateral(id, maker, 0),
+                MIDNIGHT.collateral(id, taker, 0),
                 USD.balanceOf(maker),
                 USD.balanceOf(taker),
                 WRAPPED.balanceOf(maker),
@@ -122,6 +122,6 @@ abstract contract ForkBase is TestBase {
 
     function _payOrSeize(Market memory market, uint256 units, bool post) internal returns (uint256, uint256) {
         vm.prank(third);
-        return MIDNIGHT.liquidate(market, 1, 0, units, borrower, post, third, address(0), "");
+        return MIDNIGHT.liquidate(market, 0, 0, units, borrower, post, third, address(0), "");
     }
 }

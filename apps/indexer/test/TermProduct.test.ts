@@ -1,3 +1,5 @@
+import { executionApy as sdkApy } from "../../../packages/sdk/src/yield.ts";
+import { executionApy } from "../src/yield.ts";
 import { readFileSync } from "node:fs";
 import { type EvmEvent, createTestIndexer } from "envio";
 import { expect, test } from "vitest";
@@ -34,6 +36,8 @@ function filled(
     params: {
       digest,
       group: hash("5"),
+      tradingMarketId: hash("a"),
+      policyHash: hash("b"),
       marketId: nativeMarket,
       maker,
       taker,
@@ -82,6 +86,12 @@ test("indexes a lend bid with exact amounts, execution metadata and wallet disco
   });
   expect(await indexer.Product.getOrThrow(product)).toMatchObject({
     fillCount: 1n,
+  });
+  expect(
+    await indexer.QuoteActivity.getOrThrow(quoteId(product, digest)),
+  ).toMatchObject({
+    tradingMarketId: hash("a"),
+    policyHash: hash("b"),
     totalUnits: 1_000_000n,
     totalBuyerAssets: 990_000n,
     totalSellerAssets: 980_000n,
@@ -342,4 +352,13 @@ test("borrow-ask execution indexes block opening time and maturity for maker bor
     lastFillTimestamp: BigInt(timestamp + 60),
     maturity,
   });
+});
+
+test("standalone Envio APY matches SDK execution math", () => {
+  for (const assets of [0n, 1n, 98765432101234567890n, 2n ** 120n]) {
+    for (const days of [14, 30, 90, 180])
+      expect(executionApy(10n ** 20n, assets, days * 86400)).toEqual(
+        sdkApy(10n ** 20n, assets, days * 86400),
+      );
+  }
 });

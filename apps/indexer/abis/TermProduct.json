@@ -22,6 +22,18 @@
         "internalType": "bytes32"
       },
       {
+        "name": "tradingMarketId",
+        "type": "bytes32",
+        "indexed": false,
+        "internalType": "bytes32"
+      },
+      {
+        "name": "policyHash",
+        "type": "bytes32",
+        "indexed": false,
+        "internalType": "bytes32"
+      },
+      {
         "name": "maker",
         "type": "address",
         "indexed": false,

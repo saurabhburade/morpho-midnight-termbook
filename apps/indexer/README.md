@@ -2,7 +2,11 @@
 
 An Envio HyperIndex 3 app for `TermProduct.Filled` events. Envio supplies Postgres storage, checkpoint recovery, reorg rollback and a Hasura GraphQL API. Handlers write only Envio entities so derived activity rolls back with its source events.
 
-## Run locally
+## Base mainnet
+
+Run `pnpm indexer:base` from the repository root to sync the deployed Base product from block 74577535 with a dedicated local Postgres and Hasura stack. See the [local Base runbook](../../docs/base-poc.md#local-base-mainnet). The cloud Base and multichain configs default to the verified address and creation block. Override both together for a new deployment.
+
+## Run locally on Anvil
 
 Use the repository's Node and pnpm versions. Start Docker Desktop, then:
 
@@ -22,9 +26,17 @@ With the example environment, Hasura is at <http://localhost:8081> and GraphQL a
 
 The default config uses RPC as its sync source and needs no HyperSync token. Stop the indexer with Ctrl+C; rerunning resumes its checkpoint. Envio's `stop` and `dev -r` commands delete indexed data, so use them only when you intend to reset it. Envio local containers are shared across projects.
 
+## Deploy the Base indexer to Envio Cloud
+
+In the Envio dashboard, set **Indexer Directory** to `./apps/indexer`, **Config File** to `config.base.cloud.yaml`, and **Git Release Branch** to the branch that carries the indexer changes. The indexer pins `envio` to `3.20.0` in its own `package.json`. The runtime imports, schema and event ABI live under `apps/indexer`, which can be installed independently with Envio Cloud's pnpm `10.32.0`. [Envio Cloud deployment requirements](https://docs.envio.dev/docs/HyperIndex/hosted-service-deployment)
+
+The Cloud config indexes `TermProduct.Filled` on chain `8453` from block `74577535` at `0x818950783F5E8135Eab848a695518763c24e9625`. It backfills and follows the Base head with HyperSync, with reorg rollback enabled. Envio Cloud supplies HyperSync access and this config needs no dashboard variables. For a configurable Base indexer, use `config.base.yaml` and set `ENVIO_BASE_PRODUCT_ADDRESS` and `ENVIO_BASE_FROM_BLOCK` together to change the product. Set `ENVIO_API_TOKEN` in the indexer environment when running HyperSync locally or self-hosting. [Envio data sources and tokens](https://docs.envio.dev/docs/HyperIndex/hypersync)
+
+From the repository root, run `pnpm --filter @term/indexer check:base` to generate types for the deployable config and typecheck the runtime handlers. Run `pnpm indexer:check` for that check and the offline handler suite. See the [deployment runbook](../../docs/base-poc.md#2-envio-cloud-for-enabled-products) for wiring the GraphQL endpoint into the quote book.
+
 ## Ethereum and Base
 
-Set the following in `apps/indexer/.env`:
+Once an Ethereum `TermProduct` is deployed, use `config.ethereum.yaml` for an Ethereum-only indexer or `config.multichain.yaml` for both chains. Set `ENVIO_ETHEREUM_PRODUCT_ADDRESS` and `ENVIO_ETHEREUM_FROM_BLOCK` to the Ethereum deployment. For a local two-chain indexer, set the following in `apps/indexer/.env`:
 
 ```dotenv
 ENVIO_CONFIG=config.multichain.yaml
@@ -36,7 +48,7 @@ ENVIO_API_TOKEN=your-hypersync-token
 HASURA_EXTERNAL_PORT=8081
 ```
 
-Replace the example values with actual deployments and their creation blocks. Run `pnpm indexer:dev` as above. This config uses HyperSync on both networks. Envio Cloud can use `apps/indexer` as its project directory with `config.multichain.yaml`; configure the same deployment variables there. No deployment addresses are assumed by this repository.
+Replace the example values with actual deployments and their creation blocks. Run `pnpm indexer:dev` as above. This config uses HyperSync on both networks. In Envio Cloud, the same project directory can use `config.multichain.yaml` with the Ethereum deployment variables and the Base defaults or overrides.
 
 Both configs enable reorg rollback with a 200-block depth. HyperSync supplies atomic block/log data; custom RPC sources have weaker reorg detection guarantees. See [Envio's reorg documentation](https://docs.envio.dev/docs/HyperIndex/reorgs-support).
 
@@ -45,7 +57,7 @@ Both configs enable reorg rollback with a 200-block depth. HyperSync supplies at
 | Entity           | Meaning                                                                                                                      |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `Fill`           | One execution log with digest, group, market ID, parties, side, tenor, maturity, raw amounts and transaction/block metadata. |
-| `Product`        | Cumulative execution counts and volumes for one product.                                                                     |
+| `Product`        | Execution count and timestamps across markets. Volumes require asset scoping.                                                |
 | `QuoteActivity`  | Cumulative fills and maker-side assets consumed across all maturities of a quote.                                            |
 | `MaturityMarket` | Cumulative activity for a market, including all rolling tenors observed at its maturity.                                     |
 | `WalletMarket`   | Wallet market discovery with cumulative lending and borrowing activity.                                                      |
@@ -85,6 +97,8 @@ query WalletMarkets(
     limit: 100
     offset: $offset
   ) {
+    tradingMarketId
+    policyHash
     marketId
     maturity
     lentUnits
@@ -113,6 +127,8 @@ query QuoteFills(
     limit: 100
     offset: $offset
   ) {
+    tradingMarketId
+    policyHash
     marketId
     maturity
     tenor
@@ -132,6 +148,6 @@ query QuoteFills(
 pnpm indexer:check
 ```
 
-This generates types from `config.test.yaml`, typechecks handlers and tests, and runs real handlers through Envio's in-process test indexer. It needs no Docker, RPC or token. Tests cover bid/ask roles, large integer amounts, partial fills across maturities, same-maturity different tenors, multiple logs per transaction, chain/product isolation, replay deduplication and ABI drift.
+This generates types for `config.base.cloud.yaml` and typechecks the runtime handlers. It then generates types from `config.test.yaml`, typechecks handlers and tests, and runs real handlers through Envio's in-process test indexer. It needs no Docker, RPC or token. Tests cover bid/ask roles, large integer amounts, partial fills across maturities, same-maturity different tenors, multiple logs per transaction, chain/product isolation, replay deduplication and ABI drift.
 
 The normal root `pnpm test` / `pnpm check` also includes these checks. Test types are isolated from the root SDK/web compiler and from runtime handler typechecking. After changing chains or events in a runtime config, run `pnpm indexer:codegen` followed by `pnpm --filter @term/indexer typecheck`; `envio dev` also runs codegen and runtime typechecking.

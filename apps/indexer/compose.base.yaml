@@ -1,0 +1,31 @@
+name: midnight-base-v4
+services:
+  postgres:
+    image: postgres:18.3
+    ports:
+      - "127.0.0.1:5446:5432"
+    environment:
+      POSTGRES_USER: midnight
+      POSTGRES_DB: base8453
+      POSTGRES_PASSWORD: ${BASE_LOCAL_PG_PASSWORD:?Use pnpm indexer:base}
+    volumes:
+      - base-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U midnight -d base8453"]
+      interval: 2s
+      retries: 25
+  hasura:
+    image: hasura/graphql-engine:v2.43.0
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8086:8080"
+    environment:
+      HASURA_GRAPHQL_DATABASE_URL: postgres://midnight:${BASE_LOCAL_PG_PASSWORD}@postgres:5432/base8453
+      HASURA_GRAPHQL_ADMIN_SECRET: ${BASE_LOCAL_ADMIN_SECRET:?Use pnpm indexer:base}
+      HASURA_GRAPHQL_ENABLE_TELEMETRY: "false"
+      HASURA_GRAPHQL_STRINGIFY_NUMERIC_TYPES: "true"
+      HASURA_GRAPHQL_ENABLE_CONSOLE: "false"
+volumes:
+  base-data:

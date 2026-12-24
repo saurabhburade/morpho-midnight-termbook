@@ -5,8 +5,8 @@
   "toleranceBps": 300,
   "measurements": {
     "product deployment": {
-      "gasUsed": "4151202",
-      "calldataBytes": 21824
+      "gasUsed": "6034547",
+      "calldataBytes": 29398
     },
     "authorization actor 0": {
       "gasUsed": "47730",
@@ -49,43 +49,43 @@
       "calldataBytes": 68
     },
     "borrow ask partial first-market fill": {
-      "gasUsed": "710039",
-      "calldataBytes": 740
+      "gasUsed": "721670",
+      "calldataBytes": 836
     },
     "lendBidFill1": {
-      "gasUsed": "640613",
-      "calldataBytes": 740
+      "gasUsed": "652297",
+      "calldataBytes": 836
     },
     "lendBidFill2": {
-      "gasUsed": "640613",
-      "calldataBytes": 740
+      "gasUsed": "652297",
+      "calldataBytes": 836
     },
     "repayer approval": {
       "gasUsed": "55570",
       "calldataBytes": 68
     },
     "repay": {
-      "gasUsed": "92171",
-      "calldataBytes": 740
+      "gasUsed": "90275",
+      "calldataBytes": 612
     },
     "redeem": {
-      "gasUsed": "77639",
-      "calldataBytes": 676
+      "gasUsed": "75743",
+      "calldataBytes": 548
     },
     "collateral withdrawal": {
-      "gasUsed": "54634",
-      "calldataBytes": 708
+      "gasUsed": "52726",
+      "calldataBytes": 580
     },
     "liquidator approval": {
       "gasUsed": "55570",
       "calldataBytes": 68
     },
     "post-maturity liquidation": {
-      "gasUsed": "165395",
-      "calldataBytes": 868
+      "gasUsed": "163486",
+      "calldataBytes": 740
     },
     "quote cancellation": {
-      "gasUsed": "31428",
+      "gasUsed": "31416",
       "calldataBytes": 100
     },
     "native ratifier authorization 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266": {
@@ -97,83 +97,83 @@
       "calldataBytes": 100
     },
     "bid first maturity full product": {
-      "gasUsed": "645341",
-      "calldataBytes": 740
+      "gasUsed": "657037",
+      "calldataBytes": 836
     },
     "bid first maturity full native supply": {
-      "gasUsed": "317120",
-      "calldataBytes": 676
+      "gasUsed": "284934",
+      "calldataBytes": 548
     },
     "bid first maturity full native take": {
-      "gasUsed": "254142",
-      "calldataBytes": 1476
+      "gasUsed": "250864",
+      "calldataBytes": 1348
     },
     "bid first maturity full native ratification setup": {
       "gasUsed": "46837",
       "calldataBytes": 100
     },
     "bid preinitialized maturity partial product": {
-      "gasUsed": "454483",
-      "calldataBytes": 740
+      "gasUsed": "500445",
+      "calldataBytes": 836
     },
     "bid preinitialized maturity partial native supply": {
-      "gasUsed": "126261",
-      "calldataBytes": 676
+      "gasUsed": "124354",
+      "calldataBytes": 548
     },
     "bid preinitialized maturity partial native take": {
-      "gasUsed": "254154",
-      "calldataBytes": 1476
+      "gasUsed": "250876",
+      "calldataBytes": 1348
     },
     "bid preinitialized maturity partial native ratification setup": {
       "gasUsed": "46837",
       "calldataBytes": 100
     },
     "ask first maturity full product": {
-      "gasUsed": "692915",
-      "calldataBytes": 740
+      "gasUsed": "704534",
+      "calldataBytes": 836
     },
     "ask first maturity full native supply": {
-      "gasUsed": "317120",
-      "calldataBytes": 676
+      "gasUsed": "284934",
+      "calldataBytes": 548
     },
     "ask first maturity full native take": {
-      "gasUsed": "254328",
-      "calldataBytes": 1476
+      "gasUsed": "251050",
+      "calldataBytes": 1348
     },
     "ask first maturity full native ratification setup": {
       "gasUsed": "46837",
       "calldataBytes": 100
     },
     "ask preinitialized maturity partial product": {
-      "gasUsed": "502045",
-      "calldataBytes": 740
+      "gasUsed": "547954",
+      "calldataBytes": 836
     },
     "ask preinitialized maturity partial native supply": {
-      "gasUsed": "126261",
-      "calldataBytes": 676
+      "gasUsed": "124354",
+      "calldataBytes": 548
     },
     "ask preinitialized maturity partial native take": {
-      "gasUsed": "254340",
-      "calldataBytes": 1476
+      "gasUsed": "251062",
+      "calldataBytes": 1348
     },
     "ask preinitialized maturity partial native ratification setup": {
       "gasUsed": "46837",
       "calldataBytes": 100
     },
     "reverted price-bound fill": {
-      "gasUsed": "278553",
-      "calldataBytes": 740
+      "gasUsed": "281617",
+      "calldataBytes": 836
     },
     "Blue supply": {
-      "gasUsed": "116867",
+      "gasUsed": "116879",
       "calldataBytes": 324
     },
     "Blue funded bid fill": {
-      "gasUsed": "740496",
-      "calldataBytes": 740
+      "gasUsed": "745644",
+      "calldataBytes": 836
     },
     "Blue bid cancellation": {
-      "gasUsed": "31416",
+      "gasUsed": "31428",
       "calldataBytes": 100
     },
     "Blue funding withdrawal": {

@@ -27,7 +27,7 @@ import {
   tickPrice,
   unitsForCap,
 } from "../../../packages/sdk/src/index.ts";
-import type { QuoteStore } from "./store.ts";
+import type { QuoteRepository } from "./store.ts";
 import { blueReservations, withBlueFundingLock } from "./blue-reservations.ts";
 
 import {
@@ -50,7 +50,7 @@ const askEvent = parseAbiItem(
   "event AskMatched(bytes32 indexed askDigest, bytes32 indexed bidDigest, bytes32 indexed marketId, uint128 units, uint256 buyerAssets, uint256 sellerAssets)",
 );
 const fillEvent = parseAbiItem(
-  "event Filled(bytes32 indexed digest, bytes32 indexed group, bytes32 indexed marketId, address maker, address taker, bool buy, uint32 tenor, uint256 maturity, uint128 units, uint256 buyerAssets, uint256 sellerAssets)",
+  "event Filled(bytes32 indexed digest, bytes32 indexed group, bytes32 indexed marketId, bytes32 tradingMarketId, bytes32 policyHash, address maker, address taker, bool buy, uint32 tenor, uint256 maturity, uint128 units, uint256 buyerAssets, uint256 sellerAssets)",
 );
 
 export function compareQuotes(
@@ -72,22 +72,25 @@ export class Book {
   get product(): Address {
     return this.deployment.product;
   }
-  readonly store: QuoteStore;
+  readonly store: QuoteRepository;
   readonly fromBlock: bigint;
   readonly staleAfter: bigint;
+  readonly indexerUrl?: string;
 
   constructor(
     client: PublicClient,
     deployment: Deployment,
-    store: QuoteStore,
+    store: QuoteRepository,
     fromBlock: bigint,
     staleAfter = 120n,
+    indexerUrl?: string,
   ) {
     this.client = client;
     this.deployment = deployment;
     this.store = store;
     this.fromBlock = fromBlock;
     this.staleAfter = staleAfter;
+    this.indexerUrl = indexerUrl;
   }
 
   async snapshot(
@@ -102,6 +105,11 @@ export class Book {
   }
 
   async publish(signed: SignedQuote, books: readonly Book[] = [this]) {
+    if (
+      signed.quote.tradingMarketId !== this.deployment.tradingMarketId ||
+      signed.quote.policyHash !== this.deployment.policyHash
+    )
+      throw new RangeError("Quote market mismatch");
     const publish = async () => {
       const { chainId } = this.deployment;
       const product = productConfig(this.product);
@@ -139,7 +147,7 @@ export class Book {
             });
           if (cancelled || !remaining || q.expiry < snapshot.timestamp)
             throw new RangeError("Quote is closed or expired");
-          const needed = q.buy ? remaining : q.maxWeth - posted;
+          const needed = q.buy ? remaining : q.maxCollateral - posted;
           if (funding.balance < funding.balanceReserved + needed)
             throw new RangeError(
               "Insufficient unreserved wallet collateral for this borrow quote. Refresh funding and reduce collateral.",
@@ -162,6 +170,7 @@ export class Book {
           snapshot = latest;
         }
       }
+      if (snapshot.stale) throw new Error("Chain snapshot is stale");
       if (signed.quote.lockCollateral) {
         const q = signed.quote;
         const [[, , , remaining, cancelled, posted], escrow] =
@@ -181,7 +190,7 @@ export class Book {
           ]);
         if (cancelled || !remaining || q.expiry < snapshot.timestamp)
           throw new RangeError("Quote is closed or expired");
-        if (escrow < q.maxWeth - posted)
+        if (escrow < q.maxCollateral - posted)
           throw new RangeError(
             "Locked borrow quote must be fully funded in escrow before publication",
           );
@@ -241,7 +250,7 @@ export class Book {
             blockNumber: snapshot.blockNumber,
           });
         if (cancelled || !remaining) return 0n;
-        return buy ? remaining : quote.maxWeth - posted;
+        return buy ? remaining : quote.maxCollateral - posted;
       }),
     );
     return amounts.reduce((sum, amount) => sum + amount, 0n);
@@ -292,7 +301,8 @@ export class Book {
         ({ signed: { quote } }) =>
           quote.buy === q.buy &&
           quote.tenor === q.tenor &&
-          quote.templateCommitment === this.deployment.template &&
+          quote.tradingMarketId === this.deployment.tradingMarketId &&
+          quote.policyHash === this.deployment.policyHash &&
           quote.start <= snapshot.timestamp &&
           quote.expiry >= snapshot.timestamp &&
           quote.maker.toLowerCase() !== taker.toLowerCase() &&
@@ -340,7 +350,7 @@ export class Book {
     return { snapshot, checked, match: null };
   }
 
-  async list(tenor: number, template: Hex) {
+  async list(tenor: number, policyHash: Hex) {
     const snapshot = await this.snapshot();
     const supported = await this.client.readContract({
       ...productConfig(this.product),
@@ -348,11 +358,13 @@ export class Book {
       args: [tenor],
       blockNumber: snapshot.blockNumber,
     });
-    if (!supported || template !== this.deployment.template)
-      throw new RangeError("Unsupported tenor or template");
+    if (!supported || policyHash !== this.deployment.policyHash)
+      throw new RangeError("Unsupported tenor or policyHash");
     const entries = (await this.store.active(snapshot.timestamp)).filter(
       ({ signed: { quote } }) =>
-        quote.tenor === tenor && quote.templateCommitment === template,
+        quote.tradingMarketId === this.deployment.tradingMarketId &&
+        quote.tenor === tenor &&
+        quote.policyHash === policyHash,
     );
     const collateralPrice = this.readCollateralPrice(snapshot.blockNumber);
     const [rows, price] = await Promise.all([
@@ -381,7 +393,8 @@ export class Book {
       loanSymbol: this.deployment.loanSymbol,
       loanDecimals: this.deployment.loanDecimals,
       tenor,
-      template,
+      tradingMarketId: this.deployment.tradingMarketId,
+      policyHash,
       maturity: "execution time + tenor",
       bids: rows.filter((row) => row.buy).sort(compareQuotes),
       asks: rows.filter((row) => !row.buy).sort(compareQuotes),
@@ -462,6 +475,7 @@ export class Book {
       previewMarketTerms(
         this.client,
         this.product,
+        q.tradingMarketId,
         q.tenor,
         timestamp,
         blockNumber,
@@ -475,7 +489,7 @@ export class Book {
       );
     const p = prices(q.buy, q.tick, terms.settlementFee);
     const unitPrice = tickPrice(q.tick);
-    const remainingCollateral = q.maxWeth - posted;
+    const remainingCollateral = q.maxCollateral - posted;
     const funding = fundingResult?.assets ?? 0n;
     const makerAssets = q.buy ? min(remaining, funding) : remaining;
     let estimatedUnits = min(
@@ -485,7 +499,7 @@ export class Book {
     if (!q.buy)
       estimatedUnits = min(
         estimatedUnits,
-        (min(funding, remainingCollateral) * WAD) / q.wethPerUnitWad,
+        (min(funding, remainingCollateral) * WAD) / q.collateralPerUnitWad,
       );
 
     const sideAmounts = settle(
@@ -535,7 +549,10 @@ export class Book {
       if (oraclePrice === null) {
         fundingStatus = "oracle price unavailable";
       } else {
-        const plannedWeth = ceilDiv(estimatedUnits * q.wethPerUnitWad, WAD);
+        const plannedWeth = ceilDiv(
+          estimatedUnits * q.collateralPerUnitWad,
+          WAD,
+        );
         const maxDebt =
           (((plannedWeth * oraclePrice) / ORACLE_PRICE_SCALE) *
             collateral.lltv) /
@@ -572,18 +589,21 @@ export class Book {
       tenor: q.tenor,
       unitPrice,
       settlementFee: terms.settlementFee,
+      continuousFeeCap: q.continuousFeeCap,
       indicatedAprWad: indicatedApr(unitPrice, q.tenor),
       start: q.start,
       expiry: q.expiry,
       allowedTaker: q.allowedTaker,
       remaining,
       maxAssets: q.maxAssets,
-      maxWeth: q.maxWeth,
+      maxCollateral: q.maxCollateral,
+      collateralPerUnitWad: q.collateralPerUnitWad,
       consumed,
       estimatedUnits,
       status,
       fundingStatus,
       lockCollateral: q.lockCollateral,
+      blueMarketId: blueFunded ? q.blueMarketId : null,
       fundingSource: blueFunded
         ? "blue"
         : q.buy
@@ -593,11 +613,11 @@ export class Book {
             : "collateral",
       fundingCallback: fundingResult?.callback ?? null,
       funding,
-      wethPosted: posted,
+      collateralPosted: posted,
       remainingCollateral,
       collateralUnits:
         !q.buy && estimatedUnits > 0n
-          ? (min(funding, remainingCollateral) * WAD) / q.wethPerUnitWad
+          ? (min(funding, remainingCollateral) * WAD) / q.collateralPerUnitWad
           : 0n,
       availableAssets:
         estimatedUnits === 0n
@@ -709,6 +729,11 @@ export class Book {
       });
       events.push(
         ...logs
+          .filter(
+            (log) =>
+              log.args.tradingMarketId === this.deployment.tradingMarketId &&
+              log.args.policyHash === this.deployment.policyHash,
+          )
           .filter(
             (log) =>
               !id ||

@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=./node_modules/envio/evm.schema.json
+name: midnight-term-product
+description: TermProduct on Base for Envio Cloud
+ecosystem: evm
+address_format: lowercase
+disable_default_cross_chain: true
+rollback_on_reorg: true
+contracts:
+  - name: TermProduct
+    abi_file_path: abis/TermProduct.json
+    events:
+      - event: Filled
+        field_selection:
+          transaction_fields:
+            - hash
+chains:
+  - id: 8453
+    start_block: 74577535
+    max_reorg_depth: 200
+    contracts:
+      - name: TermProduct
+        address: "0x818950783F5E8135Eab848a695518763c24e9625"

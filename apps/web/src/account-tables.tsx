@@ -1,3 +1,4 @@
+import { canTrade } from "./base-trading";
 import { Badge } from "@/components/ui/badge";
 import { useQuery } from "@tanstack/react-query";
 import { formatUnits } from "viem";
@@ -17,12 +18,14 @@ import { borrowHealthFactor, getHealthFactorColor } from "./borrow-health";
 import {
   type Book,
   type Deployment,
+  type QuoteAction,
   type QuoteRow,
   display,
   maturityDate,
   aprLabel,
 } from "./market";
 import type { Holding, PositionAction } from "./account-view";
+import { type BlueSupplyPosition, quoteFundingApr } from "./portfolio-blue";
 import {
   portfolioPositions,
   type portfolioQuotes,
@@ -37,6 +40,12 @@ import {
 } from "./portfolio-prices";
 import { PortfolioTableSkeleton } from "./portfolio-loading";
 
+const collateralNumber = new Intl.NumberFormat("en-US", {
+  maximumFractionDigits: 6,
+  maximumSignificantDigits: 4,
+  roundingPriority: "morePrecision",
+});
+
 export type PositionTableAction = (
   profile: Deployment,
   holding: Holding,
@@ -45,11 +54,12 @@ export type PositionTableAction = (
 export type QuoteTableAction = (
   profile: Deployment,
   quote: QuoteRow,
-  operation: "cancel" | "withdraw-blue",
+  operation: QuoteAction,
 ) => void;
 
 export function PositionsTable({
   rows,
+  bluePositions,
   groups,
   prices,
   busy,
@@ -58,6 +68,7 @@ export function PositionsTable({
   emptyMessage = "No positions yet. Fill a quote to open a position.",
 }: {
   rows: ReturnType<typeof portfolioPositions>;
+  bluePositions?: BlueSupplyPosition[];
   groups: { profile: Deployment; book: Book | null }[];
   prices: Map<string, UsdPrice>;
   busy: string;
@@ -71,13 +82,14 @@ export function PositionsTable({
       aria-label={label}
     >
       <TableCaption className="sr-only">
-        Amount is outstanding debt for borrowers and credit for lenders. Health
-        factor applies only to borrowers.
+        Amount shows debt, fixed-rate credit, or assets supplied to Morpho Blue.
+        Health factor applies only to borrowers.
       </TableCaption>
       <TableHeader>
         <TableRow>
           <TableHead scope="col">Position</TableHead>
           <TableHead scope="col">Amount</TableHead>
+          {bluePositions && <TableHead scope="col">Rate</TableHead>}
           <TableHead scope="col">Maturity</TableHead>
           <TableHead scope="col">Collateral</TableHead>
           <TableHead scope="col">Health factor</TableHead>
@@ -107,6 +119,10 @@ export function PositionsTable({
             profile.collateralDecimals,
             prices.get(profile.wrappedCollateral.toLowerCase()),
           );
+          const collateral = formatUnits(
+            position.collateral,
+            profile.collateralDecimals,
+          );
           return (
             <TableRow key={key}>
               <TableCell>
@@ -132,15 +148,13 @@ export function PositionsTable({
                 </strong>
                 <p>{usdLabel(loanUsd)}</p>
               </TableCell>
+              {bluePositions && <TableCell>Fixed</TableCell>}
               <TableCell>{maturityDate(position.maturity)}</TableCell>
               <TableCell>
                 {borrowing ? (
                   <>
-                    <strong>
-                      {formatUnits(
-                        position.collateral,
-                        profile.collateralDecimals,
-                      )}{" "}
+                    <strong title={`${collateral} ${profile.collateralSymbol}`}>
+                      {collateralNumber.format(collateral as `${number}`)}{" "}
                       {profile.collateralSymbol}
                     </strong>
                     <p>{usdLabel(collateralUsd)}</p>
@@ -170,7 +184,10 @@ export function PositionsTable({
                   <Button
                     variant="outline"
                     size="sm"
-                    disabled={!!busy || !position.redeemable}
+                    disabled={
+                      !!busy ||
+                      (!position.redeemable && profile.chainId !== 8453)
+                    }
                     onClick={() => onAction(profile, position, "redeem")}
                   >
                     Redeem
@@ -180,9 +197,58 @@ export function PositionsTable({
             </TableRow>
           );
         })}
-        {!rows.length && (
+        {bluePositions?.map(({ marketId, profile, assets, apr }) => (
+          <TableRow key={marketId}>
+            <TableCell>
+              <div className="portfolio-table-asset">
+                <Token
+                  symbol={profile.loanSymbol}
+                  chainId={profile.canonicalChainId}
+                  address={profile.loanToken}
+                  size="sm"
+                />
+                <div>
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <strong>Morpho Blue supply</strong>
+                    <Badge variant="outline">Quote funding</Badge>
+                  </div>
+                  <p>
+                    {profile.loanSymbol} / {profile.collateralSymbol}
+                  </p>
+                </div>
+              </div>
+            </TableCell>
+            <TableCell>
+              <strong>
+                {display(assets, profile.loanDecimals, true)}{" "}
+                {profile.loanSymbol}
+              </strong>
+              <p>
+                {usdLabel(
+                  usdAmount(
+                    assets,
+                    profile.loanDecimals,
+                    prices.get(profile.loanToken.toLowerCase()),
+                  ),
+                )}
+              </p>
+            </TableCell>
+            <TableCell>
+              <strong>{apr.toFixed(2)}%</strong>
+              <p>Variable APR</p>
+            </TableCell>
+            <TableCell>Open term</TableCell>
+            <TableCell>—</TableCell>
+            <TableCell>—</TableCell>
+            <TableCell>—</TableCell>
+          </TableRow>
+        ))}
+        {!rows.length && !bluePositions?.length && (
           <TableRow>
-            <TableCell colSpan={6} className="portfolio-table-empty">
+            <TableCell
+              colSpan={bluePositions ? 7 : 6}
+              className="portfolio-table-empty"
+            >
               {emptyMessage}
             </TableCell>
           </TableRow>
@@ -194,12 +260,14 @@ export function PositionsTable({
 
 export function QuotesTable({
   rows,
+  bluePositions = [],
   busy,
   onAction,
   label = "Quotes",
   emptyMessage = "No quotes yet. Create a limit quote from a market.",
 }: {
   rows: ReturnType<typeof portfolioQuotes>;
+  bluePositions?: BlueSupplyPosition[];
   busy: string;
   onAction: QuoteTableAction;
   label?: string;
@@ -234,6 +302,7 @@ export function QuotesTable({
             ["cancelled", "expired"].includes(quote.status) ||
             (quote.status === "exhausted" && !quote.revolving);
           const rate = aprLabel(quote);
+          const variableApr = quoteFundingApr(quote, bluePositions)?.toFixed(2);
           return (
             <TableRow key={key}>
               <TableCell>
@@ -266,16 +335,24 @@ export function QuotesTable({
                   {profile.loanSymbol}
                 </strong>
               </TableCell>
-              <TableCell>{`${rate}%`}</TableCell>
+              <TableCell>
+                {`${rate}%`}
+                {variableApr && (
+                  <p>
+                    {variableApr === "0.00" ? "" : "Earning "}
+                    {variableApr}% variable APR
+                  </p>
+                )}
+              </TableCell>
               <TableCell>
                 <strong>{quote.tenor / 86400} days after fill</strong>
                 <p>Expires {maturityDate(Number(quote.expiry))}</p>
               </TableCell>
               <TableCell>
-                {quote.buy || !quote.maxWeth ? (
+                {quote.buy || !quote.maxCollateral ? (
                   <span className="text-muted-foreground">0.00</span>
                 ) : (
-                  `${formatUnits(BigInt(quote.maxWeth), profile.collateralDecimals)} ${profile.collateralSymbol}`
+                  `${formatUnits(BigInt(quote.maxCollateral), profile.collateralDecimals)} ${profile.collateralSymbol}`
                 )}
               </TableCell>
               <TableCell className="portfolio-quote-status">
@@ -299,23 +376,33 @@ export function QuotesTable({
               </TableCell>
               <TableCell className="text-right">
                 {!closed ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={
-                      !!busy || ![31337, 31338].includes(profile.chainId)
-                    }
-                    onClick={() => onAction(profile, quote, "cancel")}
-                  >
-                    Cancel quote
-                  </Button>
+                  <div className="flex flex-wrap justify-end gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={!!busy || !canTrade(profile)}
+                      onClick={() => onAction(profile, quote, "cancel")}
+                    >
+                      Cancel quote
+                    </Button>
+                    {quote.buy && quote.fundingSource === "blue" && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={!!busy || !canTrade(profile)}
+                        onClick={() =>
+                          onAction(profile, quote, "cancel-and-withdraw")
+                        }
+                      >
+                        Cancel and withdraw
+                      </Button>
+                    )}
+                  </div>
                 ) : quote.fundingSource === "blue" ? (
                   <Button
                     variant="outline"
                     size="sm"
-                    disabled={
-                      !!busy || ![31337, 31338].includes(profile.chainId)
-                    }
+                    disabled={!!busy || !canTrade(profile)}
                     onClick={() => onAction(profile, quote, "withdraw-blue")}
                   >
                     Withdraw Blue

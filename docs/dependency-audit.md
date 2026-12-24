@@ -1,6 +1,11 @@
 # Dependency security audit
 
-Checked on 2026-12-23 against the dependency graph including Husky and commitlint.
+The Reown AppKit migration was checked on 2026-12-24. The production graph returned
+zero known advisories with patched `es-toolkit`, `semver`, and `hono` versions.
+Registry signatures verified for all 548 production packages audited. See the
+[Reown wallet security review](reown-wallet-security-audit.md) for the migration scope.
+
+The workspace-wide results below are from 2026-12-23 and include Husky and commitlint.
 
 ## JavaScript workspace
 
@@ -15,9 +20,8 @@ one low; no critical or moderate advisories.
 
 Both are transitive production dependencies of `apps/web`: `es-toolkit` comes
 through WalletConnect/Reown, and `hono` through Porto, under wagmi's connectors.
-These are dependency advisory matches; application exploitability was not tested.
-Updating the wallet dependency tree or applying compatible overrides remains
-follow-up work. This audit did not change dependency versions to suppress findings.
+These were dependency advisory matches. Application exploitability was outside
+that scan's scope. The Reown migration applied compatible overrides for both packages.
 
 `pnpm audit signatures` verified registry signatures for all 682 packages it
 audited. Signature verification checks package provenance separately from known

@@ -16,7 +16,40 @@ contract MaturityForkTest is ForkBase {
     function _liquidationMustFail(Market memory market, uint256 units, bool post, bytes4 reason) private {
         vm.expectRevert(reason);
         vm.prank(third);
-        MIDNIGHT.liquidate(market, 1, 0, units, borrower, post, third, address(0), "");
+        MIDNIGHT.liquidate(market, 0, 0, units, borrower, post, third, address(0), "");
+    }
+
+    function testPartialRepayThenRedeemBeforeMaturity() public {
+        (Market memory market, bytes32 id) = _open();
+        vm.warp(market.maturity - 1);
+        uint256 repaid = UNITS / 4;
+        uint256 borrowerBefore = USD.balanceOf(borrower);
+        uint256 lenderBefore = USD.balanceOf(lender);
+        uint256 coreBefore = USD.balanceOf(address(MIDNIGHT));
+        _eq(MIDNIGHT.debt(id, borrower), UNITS);
+        _eq(MIDNIGHT.credit(id, lender), UNITS);
+        _eq(MIDNIGHT.withdrawable(id), 0);
+
+        _repay(market, repaid);
+        _eq(MIDNIGHT.debt(id, borrower), UNITS - repaid);
+        _eq(MIDNIGHT.credit(id, lender), UNITS);
+        _eq(MIDNIGHT.withdrawable(id), repaid);
+        _eq(USD.balanceOf(borrower), borrowerBefore - repaid);
+        _eq(USD.balanceOf(lender), lenderBefore);
+        _eq(USD.balanceOf(address(MIDNIGHT)), coreBefore + repaid);
+
+        vm.expectRevert();
+        vm.prank(lender);
+        MIDNIGHT.withdraw(market, repaid + 1, lender, lender);
+
+        vm.prank(lender);
+        MIDNIGHT.withdraw(market, repaid, lender, lender);
+        _eq(MIDNIGHT.debt(id, borrower), UNITS - repaid);
+        _eq(MIDNIGHT.credit(id, lender), UNITS - repaid);
+        _eq(MIDNIGHT.withdrawable(id), 0);
+        _eq(USD.balanceOf(borrower), borrowerBefore - repaid);
+        _eq(USD.balanceOf(lender), lenderBefore + repaid);
+        _eq(USD.balanceOf(address(MIDNIGHT)), coreBefore);
     }
 
     function testPartialRepayFullAtMaturityThenRedeemAndReleaseCollateral() public {
@@ -31,8 +64,8 @@ contract MaturityForkTest is ForkBase {
         _eq(MIDNIGHT.debt(id, borrower), UNITS - UNITS / 4);
         vm.expectRevert(IMidnight.UnhealthyBorrower.selector);
         vm.prank(borrower);
-        MIDNIGHT.withdrawCollateral(market, 1, COLLATERAL, borrower, borrower);
-        _eq(MIDNIGHT.collateral(id, borrower, 1), COLLATERAL);
+        MIDNIGHT.withdrawCollateral(market, 0, COLLATERAL, borrower, borrower);
+        _eq(MIDNIGHT.collateral(id, borrower, 0), COLLATERAL);
         vm.warp(market.maturity);
         _repay(market, UNITS - UNITS / 4);
         _eq(USD.balanceOf(borrower), borrowerBefore - UNITS);
@@ -46,9 +79,9 @@ contract MaturityForkTest is ForkBase {
         _eq(MIDNIGHT.credit(id, lender), 0);
         uint256 borrowerWeth = WRAPPED.balanceOf(borrower);
         vm.prank(borrower);
-        MIDNIGHT.withdrawCollateral(market, 1, COLLATERAL, borrower, borrower);
+        MIDNIGHT.withdrawCollateral(market, 0, COLLATERAL, borrower, borrower);
         _eq(WRAPPED.balanceOf(borrower), borrowerWeth + COLLATERAL);
-        _eq(MIDNIGHT.collateral(id, borrower, 1), 0);
+        _eq(MIDNIGHT.collateral(id, borrower, 0), 0);
     }
 
     function testUnmodifiedOracleHealthyAtBoundaryAndOverdueIncentiveRamp() public {
@@ -84,7 +117,7 @@ contract MaturityForkTest is ForkBase {
         uint256 units,
         uint256 collateralBefore
     ) external returns (uint256 seized) {
-        uint256 max = maxLif(market.collateralParams[1].lltv, market.collateralParams[1].liquidationCursor);
+        uint256 max = maxLif(market.collateralParams[0].lltv, market.collateralParams[0].liquidationCursor);
         vm.warp(market.maturity + delay);
         uint256 ramp = delay < 60 minutes ? delay : 60 minutes;
         uint256 incentive = 1e18 + (max - 1e18) * ramp / (60 minutes);
@@ -95,7 +128,7 @@ contract MaturityForkTest is ForkBase {
         (seized, paid) = _payOrSeize(market, units, true);
         _eq(paid, units);
         _eq(seized, expected);
-        _eq(MIDNIGHT.collateral(id, borrower, 1), collateralBefore - expected);
+        _eq(MIDNIGHT.collateral(id, borrower, 0), collateralBefore - expected);
     }
 
     function testLateRepaymentWinsLiquidationRaceAndReverseOrdering() public {
@@ -135,13 +168,14 @@ contract MaturityForkTest is ForkBase {
         _eq(MIDNIGHT.debt(id, borrower), 390_000e6);
     }
 
-    function testHealthLiquidationDustBeforeAndExactlyAtMaturityAndPaymentRollback() public {
+    function testHealthLiquidationNoDustExemptionBeforeAndExactlyAtMaturityAndPaymentRollback() public {
         (Market memory market, bytes32 id) = _open();
         _price(700e24);
         require(!MIDNIGHT.isHealthy(market, id, borrower));
         uint256 checkpoint = vm.snapshotState();
-        _payOrSeize(market, UNITS, false); // RCF dust exception for the pinned 300,000 USDC threshold.
-        _eq(MIDNIGHT.debt(id, borrower), 0);
+        _liquidationMustFail(market, UNITS, false, IMidnight.RecoveryCloseFactorConditionsViolated.selector);
+        _payOrSeize(market, 1000e6, false);
+        _eq(MIDNIGHT.debt(id, borrower), UNITS - 1000e6);
         require(vm.revertToStateAndDelete(checkpoint));
         vm.warp(market.maturity);
 
@@ -157,19 +191,19 @@ contract MaturityForkTest is ForkBase {
         _assertLiquidationFundingRollback(market, id);
         require(USD.transfer(third, funds));
 
-        _payOrSeize(market, UNITS, false);
-        _eq(MIDNIGHT.debt(id, borrower), 0);
+        _payOrSeize(market, 1000e6, false);
+        _eq(MIDNIGHT.debt(id, borrower), UNITS - 1000e6);
     }
 
     function _assertLiquidationFundingRollback(Market memory market, bytes32 id) private {
-        uint256 collateralBefore = MIDNIGHT.collateral(id, borrower, 1);
+        uint256 collateralBefore = MIDNIGHT.collateral(id, borrower, 0);
         uint256 liquidatorWeth = WRAPPED.balanceOf(third);
         uint256 liquidatorUsd = USD.balanceOf(third);
         vm.expectRevert();
         vm.prank(third);
-        MIDNIGHT.liquidate(market, 1, 0, UNITS, borrower, false, third, address(0), "");
+        MIDNIGHT.liquidate(market, 0, 0, 1000e6, borrower, false, third, address(0), "");
         _eq(MIDNIGHT.debt(id, borrower), UNITS);
-        _eq(MIDNIGHT.collateral(id, borrower, 1), collateralBefore);
+        _eq(MIDNIGHT.collateral(id, borrower, 0), collateralBefore);
         _eq(WRAPPED.balanceOf(third), liquidatorWeth);
         _eq(USD.balanceOf(third), liquidatorUsd);
         _eq(MIDNIGHT.credit(id, lender), UNITS);
@@ -189,11 +223,11 @@ contract MaturityForkTest is ForkBase {
         (uint128 netCredit,,) = MIDNIGHT.updatePositionView(market, first, lender);
         require(netCredit <= remaining && netCredit < UNITS);
         _eq(MIDNIGHT.withdrawable(first), 0);
-        _eq(MIDNIGHT.collateral(first, borrower, 1), COLLATERAL);
+        _eq(MIDNIGHT.collateral(first, borrower, 0), COLLATERAL);
         _eq(MIDNIGHT.lossFactor(other), 0);
         _eq(MIDNIGHT.credit(other, lender), UNITS);
         _eq(MIDNIGHT.debt(other, borrower), UNITS);
-        _eq(MIDNIGHT.collateral(other, borrower, 1), COLLATERAL);
+        _eq(MIDNIGHT.collateral(other, borrower, 0), COLLATERAL);
         _repay(market, remaining);
         vm.prank(lender);
         MIDNIGHT.withdraw(market, netCredit, lender, lender);

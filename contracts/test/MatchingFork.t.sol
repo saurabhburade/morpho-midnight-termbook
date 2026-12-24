@@ -16,8 +16,8 @@ contract MatchingForkTest is ForkBase {
         _eq(MIDNIGHT.consumed(borrower, _group(ask)), received);
         _eq(MIDNIGHT.credit(id, lender), 25e6);
         _eq(MIDNIGHT.debt(id, borrower), 25e6);
-        _eq(MIDNIGHT.collateral(id, borrower, 1), 25e15);
-        _eq(product.wethPosted(product.quoteDigest(ask)), 25e15);
+        _eq(MIDNIGHT.collateral(id, borrower, 0), 25e15);
+        _eq(product.collateralPosted(product.quoteDigest(ask)), 25e15);
         (,, uint256 extra) = _fill(ask, third, 10e6, 0);
         _eq(MIDNIGHT.consumed(borrower, _group(ask)), received + extra);
         _cancel(bid);
@@ -55,7 +55,7 @@ contract MatchingForkTest is ForkBase {
         product.matchQuotes(bid, bs, ask, asig, 10e6);
         _eq(MIDNIGHT.consumed(lender, _group(bid)), 0);
         _eq(MIDNIGHT.consumed(borrower, _group(ask)), 0);
-        _eq(product.wethPosted(product.quoteDigest(ask)), 0);
+        _eq(product.collateralPosted(product.quoteDigest(ask)), 0);
     }
 
     function testMismatchedTenorAndCancelledAskDoNotSettle() public {

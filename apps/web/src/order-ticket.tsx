@@ -12,6 +12,7 @@ import { Token } from "./token";
 export function TicketAmount({
   id,
   label,
+  labelAccessory,
   symbol,
   chainId,
   address,
@@ -25,6 +26,7 @@ export function TicketAmount({
 }: {
   id: string;
   label: string;
+  labelAccessory?: ReactNode;
   symbol: string;
   chainId?: number;
   address?: string;
@@ -38,13 +40,20 @@ export function TicketAmount({
 }) {
   return (
     <Field className="field">
-      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      {labelAccessory ? (
+        <div className="flex flex-wrap items-center justify-between gap-x-2">
+          <FieldLabel htmlFor={id}>{label}</FieldLabel>
+          {labelAccessory}
+        </div>
+      ) : (
+        <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      )}
       {balance}
       <InputGroup className="amount-input" variant="amount">
         <InputGroupInput
           id={id}
           value={value}
-          placeholder="0"
+          placeholder="0.00"
           inputMode="decimal"
           autoComplete="off"
           disabled={disabled}
@@ -98,8 +107,8 @@ export function OrderTicket({
           panelId="fill-side-panel"
           value={side}
           options={[
-            { value: "borrow", label: "Borrow" },
             { value: "lend", label: "Lend" },
+            { value: "borrow", label: "Borrow" },
           ]}
           disabled={!!busy}
           onChange={setSide}
@@ -113,8 +122,8 @@ export function OrderTicket({
             className="order-type-tabs"
             value={orderType}
             options={[
-              { value: "limit", label: "Limit" },
               { value: "market", label: "Market" },
+              { value: "limit", label: "Limit" },
             ]}
             disabled={!!busy}
             onChange={setOrderType}

@@ -47,8 +47,8 @@ contract RollingHandler is TestBase {
             if (!quote.buy) {
                 quote.tenor = 30 days;
                 quote.expiry = now_ + 300;
-                quote.wethPerUnitWad += 1;
-                quote.maxWeth = 15 ether;
+                quote.collateralPerUnitWad += 1;
+                quote.maxCollateral = 15 ether;
             }
             if (i == 2) {
                 quote.start = now_ + 75;
@@ -91,7 +91,7 @@ contract RollingHandler is TestBase {
         uint128 units = 1_000e6 + (proposedUnits % 4_000e6);
         uint256 productPrice = uint256(units) * TickLib.tickToPrice(quote.tick);
         uint256 assets = sell ? (productPrice + 1e18 - 1) / 1e18 : productPrice / 1e18;
-        uint256 posted = sell ? (uint256(units) * quote.wethPerUnitWad + 1e18 - 1) / 1e18 : BID_POST;
+        uint256 posted = sell ? (uint256(units) * quote.collateralPerUnitWad + 1e18 - 1) / 1e18 : BID_POST;
         address taker = useThird ? third : (sell ? lender : borrower);
         TermProduct.FillRequest memory request = _req(!sell, units, sell ? 0 : BID_POST);
         bytes4 reason;
@@ -104,7 +104,7 @@ contract RollingHandler is TestBase {
             reason = TermProduct.QuoteCancelled.selector;
         } else if (state.consumed + assets > quote.maxAssets) {
             reason = TermProduct.BudgetExceeded.selector;
-        } else if (sell && state.posted + posted > quote.maxWeth) {
+        } else if (sell && state.posted + posted > quote.maxCollateral) {
             reason = TermProduct.CollateralBudgetExceeded.selector;
         }
 
@@ -171,8 +171,8 @@ contract SequenceForkInvariantTest is ForkBase {
         for (uint256 i; i < handler.ORDER_COUNT(); ++i) {
             RollingHandler.Order memory state = handler.order(i);
             _eq(MIDNIGHT.consumed(state.quote.maker, state.group), state.cancelled ? type(uint128).max : state.consumed);
-            _eq(product.wethPosted(state.digest), state.posted);
-            require(state.consumed <= state.quote.maxAssets && state.posted <= state.quote.maxWeth);
+            _eq(product.collateralPosted(state.digest), state.posted);
+            require(state.consumed <= state.quote.maxAssets && state.posted <= state.quote.maxCollateral);
         }
         _eq(USD.balanceOf(address(product)), 0);
         _eq(WRAPPED.balanceOf(address(product)), 0);
@@ -190,13 +190,13 @@ contract SequenceForkInvariantTest is ForkBase {
         }
         for (uint256 i; i < markets.length; ++i) {
             bytes32 id = markets[i];
-            Market memory expected = _canonical();
+            Market memory expected = _rolling();
             expected.maturity = handler.executed(id) + handler.tenor(id);
             _eq(keccak256(abi.encode(MIDNIGHT.toMarket(id))), keccak256(abi.encode(expected)));
             for (uint256 j; j < users.length; ++j) {
                 address user = users[j];
                 _eq(MIDNIGHT.debt(id, user), handler.debt(id, user));
-                _eq(MIDNIGHT.collateral(id, user, 1), handler.collateral(id, user));
+                _eq(MIDNIGHT.collateral(id, user, 0), handler.collateral(id, user));
                 _eq(MIDNIGHT.credit(id, user), handler.credit(id, user));
             }
         }

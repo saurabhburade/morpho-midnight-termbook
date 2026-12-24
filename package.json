@@ -11,7 +11,8 @@
     "precommit": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test",
     "commitlint": "commitlint",
     "audit:deps": "pnpm audit",
-    "dev": "pnpm dev:fork",
+    "dev": "pnpm dev:base",
+    "dev:base": "node scripts/dev-base.mjs",
     "dev:web": "pnpm --filter @midnight/web dev",
     "dev:fork": "node --env-file-if-exists=.env scripts/dev-web-fork.mjs",
     "build:web": "pnpm --filter @midnight/web build",
@@ -29,6 +30,7 @@
     "gas:fork": "node --env-file-if-exists=.env scripts/run-fork.mjs gas",
     "demo:fork": "node --env-file-if-exists=.env scripts/run-fork.mjs demo",
     "book": "node --env-file-if-exists=.env apps/orderbook/src/server.ts",
+    "indexer:base": "node scripts/base-indexer.mjs",
     "indexer:dev": "pnpm --filter @term/indexer dev",
     "indexer:codegen": "pnpm --filter @term/indexer codegen",
     "indexer:check": "pnpm --filter @term/indexer check",
@@ -51,6 +53,7 @@
     "vitest": "5.1.2"
   },
   "dependencies": {
+    "@libsql/client": "0.18.0",
     "viem": "2.58.10"
   }
 }

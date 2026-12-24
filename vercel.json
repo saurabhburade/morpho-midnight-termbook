@@ -1,0 +1,9 @@
+{
+  "buildCommand": "pnpm build:web",
+  "outputDirectory": "apps/web/dist",
+  "rewrites": [
+    { "source": "/portfolio", "destination": "/index.html" },
+    { "source": "/market/:id", "destination": "/index.html" },
+    { "source": "/:id(0x[0-9a-fA-F]{64})", "destination": "/index.html" }
+  ]
+}

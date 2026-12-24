@@ -69,6 +69,7 @@ export async function readBlueFunding(
   });
   const funding = await request<BlueFunding>(`/reserved?${params}`, { signal });
   if (
+    funding.snapshot?.stale !== false ||
     !Array.isArray(funding.positions) ||
     typeof funding.withdrawable !== "string" ||
     typeof funding.reserved !== "string" ||

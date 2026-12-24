@@ -102,7 +102,7 @@ export async function compareNative({
   const market = await client.readContract({
     ...config,
     functionName: "marketAt",
-    args: [q.tenor, timestamp],
+    args: [q.tradingMarketId, q.tenor, timestamp],
   });
   if (initialized) {
     await receiptInfo(
@@ -114,7 +114,13 @@ export async function compareNative({
       }),
     );
   }
-  const terms = await previewMarketTerms(client, product, q.tenor, timestamp);
+  const terms = await previewMarketTerms(
+    client,
+    product,
+    q.tradingMarketId,
+    q.tenor,
+    timestamp,
+  );
   assert.equal(terms.initialized, initialized);
   const group = await client.readContract({
     ...config,
@@ -170,7 +176,7 @@ export async function compareNative({
   const fillRequest = {
     units,
     assetLimit: q.buy ? amount.sellerAssets : amount.buyerAssets,
-    collateralIndex: q.buy ? 1 : 0,
+    collateralIndex: 0,
     collateralAssets: q.buy ? collateral : 0n,
   };
 
@@ -194,7 +200,7 @@ export async function compareNative({
       client.readContract({
         ...core,
         functionName: "collateral",
-        args: [terms.marketId, q.buy ? taker.address : maker.address, 1n],
+        args: [terms.marketId, q.buy ? taker.address : maker.address, 0n],
       }),
       client.readContract({
         ...core,
@@ -215,14 +221,14 @@ export async function compareNative({
   const sellerWallet = q.buy ? takerWallet : makerWallet;
   const priorCollateral = q.buy
     ? collateral
-    : (units * q.wethPerUnitWad + 10n ** 18n - 1n) / 10n ** 18n;
+    : (units * q.collateralPerUnitWad + 10n ** 18n - 1n) / 10n ** 18n;
   await at(timestamp - 1n);
   const supplied = await receiptInfo(
     client,
     await sellerWallet.writeContract({
       ...core,
       functionName: "supplyCollateral",
-      args: [market, 1n, priorCollateral, seller.address],
+      args: [market, 0n, priorCollateral, seller.address],
     }),
   );
   await at(timestamp);

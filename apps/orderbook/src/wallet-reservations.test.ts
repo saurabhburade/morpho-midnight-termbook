@@ -55,7 +55,8 @@ async function setup() {
     core: addr(9),
     blue: addr(10),
     blueFactory: addr(11),
-    template: id(12),
+    tradingMarketId: id(15),
+    policyHash: id(12),
     wrapped: params.collateralToken,
     wrappedIndex: 0,
     tenors: [2592000, 7776000],
@@ -153,10 +154,11 @@ async function setup() {
       maxAssets: 6000n,
       continuousFeeCap: 0,
       allowedTaker: zeroAddress,
-      templateCommitment: deployment.template,
+      tradingMarketId: deployment.tradingMarketId,
+      policyHash: deployment.policyHash,
       salt,
-      wethPerUnitWad: 1000000000000000000n,
-      maxWeth: 6000n,
+      collateralPerUnitWad: 1000000000000000000n,
+      maxCollateral: 6000n,
       blueMarketId: NO_BLUE_MARKET,
       revolving: false,
       lockCollateral: false,
@@ -174,7 +176,10 @@ async function setup() {
 test("wallet reservations share balances across spenders, isolate allowances and deduplicate books", async () => {
   const { book, other, signed, put } = await setup();
   await put(book, signed());
-  await put(other, signed({ salt: id(30), maxWeth: 2000n, tenor: 7776000 }));
+  await put(
+    other,
+    signed({ salt: id(30), maxCollateral: 2000n, tenor: 7776000 }),
+  );
   const funding = await walletReservations(
     book,
     [book, other, book],
@@ -374,7 +379,10 @@ test("wallet bids using collateral token share the balance without sharing the p
     other.store,
     0n,
   );
-  await put(loanBook, signed({ buy: true, maxWeth: 0n, wethPerUnitWad: 0n }));
+  await put(
+    loanBook,
+    signed({ buy: true, maxCollateral: 0n, collateralPerUnitWad: 0n }),
+  );
   const funding = await walletReservations(
     book,
     [book, loanBook],
@@ -478,7 +486,7 @@ test("cleanup starts immediately, skips overlapping ticks and stops its timer", 
 test("expired quotes disappear from active book listings before the periodic archive runs", async () => {
   const { book, signed, put, state } = await setup();
   await put(book, signed({ expiry: state.now - 1n }));
-  expect(await book.list(2592000, book.deployment.template)).toMatchObject({
+  expect(await book.list(2592000, book.deployment.policyHash)).toMatchObject({
     asks: [],
     bids: [],
   });

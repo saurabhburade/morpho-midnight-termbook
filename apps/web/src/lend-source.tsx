@@ -1,6 +1,7 @@
-import { useId, useState } from "react";
+import { useState } from "react";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { formatUnits, zeroAddress, type Address, type Hex } from "viem";
+import { RadioCards } from "@/components/radio-cards";
 import {
   type LendSource,
   availableWalletFunds,
@@ -190,8 +191,6 @@ export function LendSourcePicker({
   deployment: Deployment;
   busy: boolean;
 }) {
-  const { source } = funding;
-  const radioName = useId();
   const value = (amount?: bigint | string) => {
     if (amount === undefined) return "0.00";
     const [whole, fraction = ""] = formatUnits(
@@ -201,56 +200,15 @@ export function LendSourcePicker({
     return `${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${fraction.padEnd(2, "0")} ${deployment.loanSymbol}`;
   };
   return (
-    <div className="space-y-3">
-      <fieldset className="space-y-2" disabled={busy}>
-        <legend
-          data-slot="field-label"
-          className="text-sm font-normal text-muted-foreground"
-        >
-          Lend from
-        </legend>
-        <div
-          className="grid grid-cols-2 gap-2"
-          role="radiogroup"
-          aria-label="Lend from"
-        >
-          {(
-            [
-              {
-                type: "wallet",
-                label: "Wallet",
-                amount: funding.balance,
-              },
-              {
-                type: "blue",
-                label: "Blue",
-                amount: funding.blueAvailable,
-              },
-            ] as const
-          ).map((option) => (
-            <label
-              key={option.type}
-              className={`min-w-0 cursor-pointer rounded-lg border border-border px-2.5 py-2 ${source === option.type ? "bg-muted/50" : ""}`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-normal">{option.label}</span>
-                <input
-                  type="radio"
-                  className="size-3.5"
-                  name={radioName}
-                  aria-label={option.label}
-                  value={option.type}
-                  checked={source === option.type}
-                  onChange={() => funding.setSource(option.type)}
-                />
-              </div>
-              <div className="mt-0.5 break-words text-xs font-semibold tabular-nums">
-                {value(option.amount)}
-              </div>
-            </label>
-          ))}
-        </div>
-      </fieldset>
-    </div>
+    <RadioCards
+      label="Lend from"
+      options={[
+        { value: "wallet", label: "Wallet", detail: value(funding.balance) },
+        { value: "blue", label: "Blue", detail: value(funding.blueAvailable) },
+      ]}
+      value={funding.source}
+      disabled={busy}
+      onChange={funding.setSource}
+    />
   );
 }

@@ -8,6 +8,7 @@
   "blueFactory": "0x7337f119Eca028bD39E0e543cEf71631D2333425",
   "blueFactoryCodeHash": "0xde7e185f99410f3c7aa3170b368d97bbf751ffb8af1e97230c79052adb4a7d47",
   "blue": "0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb",
+  "demoBlueMarket": "0x8793cf302b8ffd655ab97bd1c695dbd967807e8367a65cb2f4edaf1380ba1bda",
   "templateId": "0x9489f29b589b92d28733ab15135ce6d9c4b5e64413db4326956447a3de1fc098",
   "market": {
     "chainId": "8453",

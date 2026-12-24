@@ -3,6 +3,7 @@ import { WAD } from "../../../packages/sdk/src/quote.ts";
 import { formatUnits, parseUnits } from "viem";
 import type { Holding } from "./account-view";
 import type { Book, Deployment, QuoteRow } from "./market";
+import type { BlueSupplyPosition } from "./portfolio-blue";
 import { borrowHealthFactor, borrowLltv } from "./borrow-health";
 
 type Balance = { amount: bigint; symbol: string; decimals: number };
@@ -110,7 +111,10 @@ export type AssetFilters = {
   loan: string | readonly string[];
   collateral: string | readonly string[];
 };
-export function matchesAssets(profile: Deployment, filters: AssetFilters) {
+export function matchesAssets(
+  profile: Pick<Deployment, "chainId" | "loanToken" | "wrappedCollateral">,
+  filters: AssetFilters,
+) {
   const matches = (selection: string | readonly string[], address: string) => {
     const values =
       typeof selection === "string"
@@ -142,16 +146,22 @@ export type AssetOption = {
 export function portfolioAssetOptions(
   groups: { profile: Deployment; positions: Holding[]; quotes: QuoteRow[] }[],
   side: "loan" | "collateral",
+  bluePositions: BlueSupplyPosition[] = [],
 ) {
   const assets = new Map<string, AssetOption>();
-  for (const { profile, positions, quotes } of groups) {
-    if (
-      !positions.some((p) =>
-        [p.debt, p.credit, p.collateral, p.redeemable].some((v) => v > 0n),
-      ) &&
-      !quotes.length
+  const profiles = groups
+    .filter(
+      ({ positions, quotes }) =>
+        quotes.length ||
+        positions.some((p) =>
+          [p.debt, p.credit, p.collateral, p.redeemable].some((v) => v > 0n),
+        ),
     )
-      continue;
+    .map(({ profile }) => profile);
+  for (const profile of [
+    ...profiles,
+    ...bluePositions.map(({ profile }) => profile),
+  ]) {
     const address = (
       side === "loan" ? profile.loanToken : profile.wrappedCollateral
     ).toLowerCase();
@@ -237,6 +247,7 @@ export function usdAmount(
 export function portfolioUsd(
   rows: ReturnType<typeof portfolioPositions>,
   prices: Map<string, UsdPrice>,
+  bluePositions: BlueSupplyPosition[] = [],
 ) {
   const totals: Record<"collateral" | "debt" | "lent", number | null> = {
     collateral: 0,
@@ -266,6 +277,15 @@ export function portfolioUsd(
       totals[kind] =
         value === null || totals[kind] === null ? null : totals[kind] + value;
     }
+  }
+  for (const { profile, assets } of bluePositions) {
+    const value = usdAmount(
+      assets,
+      profile.loanDecimals,
+      prices.get(profile.loanToken.toLowerCase()),
+    );
+    totals.lent =
+      value === null || totals.lent === null ? null : totals.lent + value;
   }
   return totals;
 }

@@ -101,7 +101,7 @@ export async function seedForkHistory({
     functionName: "price",
   });
   const ltv = (collateral.lltv * 3n) / 4n;
-  const wethPerUnitWad = ceilDiv(
+  const collateralPerUnitWad = ceilDiv(
     ORACLE_PRICE_SCALE * WAD * WAD,
     oraclePrice * ltv,
   );
@@ -127,6 +127,7 @@ export async function seedForkHistory({
       const terms = await previewMarketTerms(
         client,
         deployment.product,
+        deployment.tradingMarketId,
         tenor,
         block.timestamp,
         block.number,
@@ -153,12 +154,13 @@ export async function seedForkHistory({
           maxAssets: 5_000n * dollar,
           continuousFeeCap: terms.continuousFee,
           allowedTaker: zeroAddress,
-          templateCommitment: deployment.template,
+          tradingMarketId: deployment.tradingMarketId,
+          policyHash: deployment.policyHash,
           salt: `0x${BigInt(1 + publications.length)
             .toString(16)
             .padStart(64, "0")}` as `0x${string}`,
-          wethPerUnitWad: buy ? 0n : wethPerUnitWad,
-          maxWeth: buy ? 0n : 50n * ether,
+          collateralPerUnitWad: buy ? 0n : collateralPerUnitWad,
+          maxCollateral: buy ? 0n : 50n * ether,
           revolving: false,
           lockCollateral: false,
           blueMarketId: NO_BLUE_MARKET,
@@ -194,7 +196,7 @@ export async function seedForkHistory({
                 assetLimit: quote.buy ? 1n : units * 2n,
                 collateralIndex: quote.buy ? deployment.wrappedIndex : 0,
                 collateralAssets: quote.buy
-                  ? ceilDiv(units * wethPerUnitWad, WAD)
+                  ? ceilDiv(units * collateralPerUnitWad, WAD)
                   : 0n,
               },
             ],

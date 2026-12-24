@@ -42,11 +42,11 @@ contract SettlementForkTest is ForkBase {
         if (buy) {
             trade.collateral = COLLATERAL;
         } else {
-            trade.quote.wethPerUnitWad += size % 1e18;
-            trade.collateral = (uint256(units) * trade.quote.wethPerUnitWad + 1e18 - 1) / 1e18;
+            trade.quote.collateralPerUnitWad += size % 1e18;
+            trade.collateral = (uint256(units) * trade.quote.collateralPerUnitWad + 1e18 - 1) / 1e18;
             // Units and the randomized WETH rate above bound collateral below 6 ether.
             // forge-lint: disable-next-line(unsafe-typecast)
-            trade.quote.maxWeth = uint128(trade.collateral);
+            trade.quote.maxCollateral = uint128(trade.collateral);
         }
         uint256 scaled = uint256(units) * TickLib.tickToPrice(trade.quote.tick);
         trade.assets = buy ? scaled / 1e18 : (scaled + 1e18 - 1) / 1e18;
@@ -67,7 +67,7 @@ contract SettlementForkTest is ForkBase {
             trade.quote.allowedTaker = third;
             _assertFuzzFillReverts(trade, TermProduct.InvalidTaker.selector);
         } else if (scenario == 3 && !buy) {
-            --trade.quote.maxWeth;
+            --trade.quote.maxCollateral;
             _assertFuzzFillReverts(trade, TermProduct.CollateralBudgetExceeded.selector);
         } else {
             trade.quote.allowedTaker = trade.taker;
@@ -81,7 +81,7 @@ contract SettlementForkTest is ForkBase {
         bytes32 beforeState = _stateHash(id, group, trade.quote.maker, trade.taker);
         _expectFill(reason, trade.quote, trade.taker, trade.request);
         _eq(_stateHash(id, group, trade.quote.maker, trade.taker), beforeState);
-        _eq(product.wethPosted(product.quoteDigest(trade.quote)), 0);
+        _eq(product.collateralPosted(product.quoteDigest(trade.quote)), 0);
     }
 
     function _assertFuzzFillSettles(FuzzFill memory trade) private {
@@ -93,8 +93,8 @@ contract SettlementForkTest is ForkBase {
         _eq(MIDNIGHT.consumed(trade.quote.maker, _group(trade.quote)), trade.assets);
         _eq(MIDNIGHT.credit(id, lender), trade.request.units);
         _eq(MIDNIGHT.debt(id, borrower), trade.request.units);
-        _eq(MIDNIGHT.collateral(id, borrower, 1), trade.collateral);
-        _eq(product.wethPosted(product.quoteDigest(trade.quote)), trade.quote.buy ? 0 : trade.collateral);
+        _eq(MIDNIGHT.collateral(id, borrower, 0), trade.collateral);
+        _eq(product.collateralPosted(product.quoteDigest(trade.quote)), trade.quote.buy ? 0 : trade.collateral);
         _eq(USD.balanceOf(address(product)), 0);
         _eq(WRAPPED.balanceOf(address(product)), 0);
     }
@@ -182,17 +182,17 @@ contract SettlementForkTest is ForkBase {
         _eq(MIDNIGHT.consumed(lender, _group(q)), 3 * expected);
         _eq(MIDNIGHT.debt(first, borrower), 2 * units);
         _eq(MIDNIGHT.credit(first, lender), 2 * units);
-        _eq(MIDNIGHT.collateral(first, borrower, 1), COLLATERAL);
+        _eq(MIDNIGHT.collateral(first, borrower, 0), COLLATERAL);
         _eq(MIDNIGHT.debt(first, third), 0);
         _eq(MIDNIGHT.debt(later, third), units);
-        _eq(MIDNIGHT.collateral(later, third, 1), COLLATERAL);
+        _eq(MIDNIGHT.collateral(later, third, 0), COLLATERAL);
         _eq(MIDNIGHT.credit(later, lender), units);
         _eq(MIDNIGHT.debt(later, borrower), 0);
-        _eq(MIDNIGHT.collateral(later, borrower, 1), 0);
+        _eq(MIDNIGHT.collateral(later, borrower, 0), 0);
         _eq(USD.balanceOf(lender), lenderBefore - expected);
         _eq(USD.balanceOf(third), thirdBefore + expected);
         _eq(MIDNIGHT.claimableSettlementFee(USDC), fees);
-        Market memory canonical = _canonical();
+        Market memory canonical = _rolling();
         canonical.maturity = START + q.tenor;
         _eq(keccak256(abi.encode(MIDNIGHT.toMarket(first))), keccak256(abi.encode(canonical)));
         canonical.maturity++;
@@ -257,8 +257,8 @@ contract SettlementForkTest is ForkBase {
         _eq(MIDNIGHT.credit(second, third), UNITS / 2);
         _eq(MIDNIGHT.debt(first, borrower), UNITS / 2);
         _eq(MIDNIGHT.debt(second, borrower), UNITS / 2);
-        _eq(MIDNIGHT.collateral(first, borrower, 1), 20 ether);
-        _eq(MIDNIGHT.collateral(second, borrower, 1), 20 ether);
+        _eq(MIDNIGHT.collateral(first, borrower, 0), 20 ether);
+        _eq(MIDNIGHT.collateral(second, borrower, 0), 20 ether);
     }
 
     function testCancelBeforeAndAfterPartialLeavesPositionsAndOtherGroupIntact() public {
@@ -274,7 +274,7 @@ contract SettlementForkTest is ForkBase {
         _eq(MIDNIGHT.consumed(lender, _group(second)), type(uint128).max);
         _eq(MIDNIGHT.credit(id, lender), UNITS);
         _eq(MIDNIGHT.debt(id, borrower), UNITS);
-        _eq(MIDNIGHT.collateral(id, borrower, 1), COLLATERAL);
+        _eq(MIDNIGHT.collateral(id, borrower, 0), COLLATERAL);
     }
 
     function testExpiryAfterPartialFillPreservesBudgetAndPositionsOnBothSides() public {
@@ -290,12 +290,12 @@ contract SettlementForkTest is ForkBase {
         uint128 consumed = MIDNIGHT.consumed(q.maker, group);
         require(consumed != 0 && consumed < q.maxAssets, "expected partial fill");
         bytes32 beforeState = _stateHash(id, group, q.maker, taker);
-        uint128 posted = product.wethPosted(digest);
+        uint128 posted = product.collateralPosted(digest);
 
         vm.warp(q.expiry + 1);
         _expectFill(TermProduct.OutsideWindow.selector, q, taker, _req(q.buy, UNITS / 4, 0));
         _eq(_stateHash(id, group, q.maker, taker), beforeState);
-        _eq(product.wethPosted(digest), posted);
+        _eq(product.collateralPosted(digest), posted);
     }
 
     function testTakerRestrictionSelfFillAndBothAuthorizationRevocations() public {
@@ -320,7 +320,7 @@ contract SettlementForkTest is ForkBase {
         TermProduct.Quote memory q = _quote(true);
         bytes memory data = abi.encode(q, _signature(q));
         for (uint256 i; i < 6; ++i) {
-            Offer memory offer = _directOffer(q, product.marketAt(q.tenor, START));
+            Offer memory offer = _directOffer(q, product.marketAt(TRADE, q.tenor, START));
             address receiver = borrower;
             if (i == 1) ++offer.market.maturity;
             if (i == 2) offer.group = bytes32(uint256(37));
@@ -418,19 +418,19 @@ contract SettlementForkTest is ForkBase {
     ) private {
         bytes32 beforeState = _stateHash(id, group, q.maker, taker);
         bytes32 digest = product.quoteDigest(q);
-        uint128 wethBefore = product.wethPosted(digest);
+        uint128 wethBefore = product.collateralPosted(digest);
         uint8 tickBefore = MIDNIGHT.tickSpacing(id);
         vm.expectRevert();
         vm.prank(taker);
         product.fill(q, signature, request);
         _eq(_stateHash(id, group, q.maker, taker), beforeState);
-        _eq(product.wethPosted(digest), wethBefore);
+        _eq(product.collateralPosted(digest), wethBefore);
         _eq(MIDNIGHT.tickSpacing(id), tickBefore);
         _eq(USD.allowance(address(product), address(MIDNIGHT)), 0);
         _eq(WRAPPED.allowance(address(product), address(MIDNIGHT)), 0);
     }
 
-    function testBidWithPreexistingProductBalancesAndUsdcCollateral() public {
+    function testBidWithPreexistingProductBalancesRejectsOtherCollateral() public {
         vm.startPrank(borrower);
         require(USD.transfer(address(product), 10e6));
         require(WRAPPED.transfer(address(product), 1 ether));
@@ -438,10 +438,10 @@ contract SettlementForkTest is ForkBase {
         TermProduct.Quote memory q = _quote(true);
         bytes memory sig = _signature(q);
         vm.prank(borrower);
-        (bytes32 id,,) = product.fill(q, sig, TermProduct.FillRequest(10_000e6, 1, 0, 20_000e6));
+        vm.expectRevert(TermProduct.InvalidFill.selector);
+        product.fill(q, sig, TermProduct.FillRequest(10_000e6, 1, 1, 20_000e6));
         _eq(USD.balanceOf(address(product)), 10e6);
         _eq(WRAPPED.balanceOf(address(product)), 1 ether);
-        _eq(MIDNIGHT.collateral(id, borrower, 0), 20_000e6);
     }
 
     function testBidFundingRollbackPriceBoundsAndRetry() public {
@@ -465,11 +465,11 @@ contract SettlementForkTest is ForkBase {
 
     function testBorrowAskCollateralRoundingCumulativeCapAndExactFunding() public {
         TermProduct.Quote memory q = _quote(false);
-        q.wethPerUnitWad += 1;
+        q.collateralPerUnitWad += 1;
         uint128 units = 4_000e6;
         uint128 perFill = 4 ether + 1;
         // The signed amount deliberately exceeds required collateral at the real price.
-        q.maxWeth = 2 * perFill - 1;
+        q.maxCollateral = 2 * perFill - 1;
         uint256 oldTaker = USD.balanceOf(third);
         uint256 oldMaker = USD.balanceOf(borrower);
         uint256 oldWeth = WRAPPED.balanceOf(borrower);
@@ -486,8 +486,8 @@ contract SettlementForkTest is ForkBase {
         _eq(WRAPPED.balanceOf(borrower), oldWeth - perFill);
         _eq(MIDNIGHT.debt(id, borrower), units);
         _eq(MIDNIGHT.credit(id, third), units);
-        _eq(MIDNIGHT.collateral(id, borrower, 1), perFill);
-        _eq(product.wethPosted(product.quoteDigest(q)), perFill);
+        _eq(MIDNIGHT.collateral(id, borrower, 0), perFill);
+        _eq(product.collateralPosted(product.quoteDigest(q)), perFill);
         _eq(MIDNIGHT.consumed(borrower, _group(q)), sellerAssets);
         _eq(USD.allowance(address(product), address(MIDNIGHT)), 0);
         _eq(WRAPPED.allowance(address(product), address(MIDNIGHT)), 0);
@@ -495,7 +495,7 @@ contract SettlementForkTest is ForkBase {
         _eq(WRAPPED.balanceOf(address(product)), 1 ether);
         vm.warp(START + 1);
         _expectFill(TermProduct.CollateralBudgetExceeded.selector, q, third, _req(false, units, 0));
-        _eq(product.wethPosted(product.quoteDigest(q)), perFill);
+        _eq(product.collateralPosted(product.quoteDigest(q)), perFill);
     }
 
     function testAskUnderCollateralizationBoundsAndAllowanceRollback() public {
@@ -511,14 +511,14 @@ contract SettlementForkTest is ForkBase {
         vm.prank(third);
         product.fill(q, signature, _req(false, units, 0));
         _eq(_stateHash(id, _group(q), borrower, third), beforeState);
-        _eq(product.wethPosted(product.quoteDigest(q)), 0);
+        _eq(product.collateralPosted(product.quoteDigest(q)), 0);
         vm.prank(third);
         require(USD.approve(address(product), type(uint256).max));
-        q.wethPerUnitWad = 1e23;
+        q.collateralPerUnitWad = 1e23;
         _expectFill(IMidnight.SellerIsLiquidatable.selector, q, third, _req(false, units, 0));
         _eq(MIDNIGHT.debt(id, borrower), 0);
-        _eq(product.wethPosted(product.quoteDigest(q)), 0);
-        q.wethPerUnitWad = 1e27;
+        _eq(product.collateralPosted(product.quoteDigest(q)), 0);
+        q.collateralPerUnitWad = 1e27;
         _fill(q, third, units, 0);
     }
 
@@ -558,7 +558,7 @@ contract SettlementForkTest is ForkBase {
             _expectFill(TermProduct.UnexpectedSettlement.selector, q, taker, _req(buy, UNITS / 4, buy ? COLLATERAL : 0));
             _eq(_stateHash(id, group, q.maker, taker), beforeState);
             _eq(MIDNIGHT.claimableSettlementFee(USDC), treasuryBefore);
-            _eq(product.wethPosted(product.quoteDigest(q)), 0);
+            _eq(product.collateralPosted(product.quoteDigest(q)), 0);
             vm.clearMockedCalls();
             _fill(q, taker, UNITS / 4, buy ? COLLATERAL : 0);
             _eq(MIDNIGHT.claimableSettlementFee(USDC), treasuryBefore);
@@ -652,7 +652,19 @@ contract SettlementForkTest is ForkBase {
         bytes32 group = product.quoteGroup(digest);
         vm.expectEmit(true, true, true, true, address(product));
         emit TermProduct.Filled(
-            digest, group, id, q.maker, taker, q.buy, q.tenor, block.timestamp + q.tenor, units, assets, assets
+            digest,
+            group,
+            id,
+            q.tradingMarketId,
+            q.policyHash,
+            q.maker,
+            taker,
+            q.buy,
+            q.tenor,
+            block.timestamp + q.tenor,
+            units,
+            assets,
+            assets
         );
     }
 
@@ -667,8 +679,8 @@ contract SettlementForkTest is ForkBase {
         TermProduct.Quote memory q = _quote(false);
         (Market memory market,) = _target(q.tenor);
         uint128 units = UNITS / 4;
-        uint256 posted = uint256(units) * q.wethPerUnitWad / 1e18;
-        vm.mockCall(address(MIDNIGHT), abi.encodeCall(IMidnight.supplyCollateral, (market, 1, posted, borrower)), "");
+        uint256 posted = uint256(units) * q.collateralPerUnitWad / 1e18;
+        vm.mockCall(address(MIDNIGHT), abi.encodeCall(IMidnight.supplyCollateral, (market, 0, posted, borrower)), "");
         _assertTokenDeltaRollbackAndRetry(q, third, _req(false, units, 0));
     }
 
@@ -696,7 +708,7 @@ contract SettlementForkTest is ForkBase {
         _eq(_stateHash(id, group, q.maker, taker), beforeState);
         _eq(MIDNIGHT.claimableSettlementFee(USDC), feeBefore);
         _eq(MIDNIGHT.tickSpacing(id), spacingBefore);
-        _eq(product.wethPosted(digest), 0);
+        _eq(product.collateralPosted(digest), 0);
         _eq(USD.allowance(address(product), address(MIDNIGHT)), 0);
         _eq(WRAPPED.allowance(address(product), address(MIDNIGHT)), 0);
 

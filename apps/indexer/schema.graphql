@@ -2,9 +2,6 @@
 type Product {
   id: ID!
   fillCount: BigInt!
-  totalUnits: BigInt!
-  totalBuyerAssets: BigInt!
-  totalSellerAssets: BigInt!
   firstFillTimestamp: BigInt!
   lastFillTimestamp: BigInt!
   lastBlockNumber: BigInt!
@@ -18,6 +15,8 @@ type QuoteActivity {
   id: ID!
   product: Product!
   digest: String! @index
+  tradingMarketId: String! @index
+  policyHash: String! @index
   group: String! @index
   maker: String! @index
   buy: Boolean!
@@ -77,6 +76,8 @@ type Fill {
   quote: QuoteActivity!
   market: MaturityMarket!
   digest: String! @index
+  tradingMarketId: String! @index
+  policyHash: String! @index
   group: String! @index
   marketId: String! @index
   maker: String! @index

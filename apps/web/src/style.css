@@ -177,21 +177,9 @@ h3 {
   position: relative;
   object-fit: contain;
 }
-.network-mark::after {
-  content: "";
-  position: absolute;
-  inset: 3px 5px;
-  background: #8e8e8e;
-  clip-path: polygon(50% 0, 100% 52%, 50% 100%, 0 52%);
-}
 .network-mark.base {
-  background: #1154fb;
-}
-.network-mark.base::after {
-  inset: 7px 3px;
-  background: white;
-  clip-path: none;
-  border-radius: var(--radius);
+  border-radius: 0;
+  flex-shrink: 0;
 }
 .wallet-button {
   min-height: 41px;

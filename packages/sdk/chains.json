@@ -1,0 +1,66 @@
+[
+  {
+    "network": "base",
+    "chainId": 8453,
+    "rpcUrls": [
+      {
+        "env": "BASE_READ_RPC_URL"
+      },
+      {
+        "env": "BASE_READ_RPC_FALLBACK_URL"
+      },
+      "https://mainnet.base.org",
+      "https://base-rpc.publicnode.com"
+    ],
+    "archiveRpcUrls": [
+      {
+        "env": "BASE_ARCHIVE_RPC_URL"
+      },
+      {
+        "env": "BASE_ARCHIVE_RPC_FALLBACK_URL"
+      }
+    ],
+    "indexerUrl": {
+      "env": "BASE_INDEXER_URL"
+    },
+    "product": {
+      "address": "0x818950783F5E8135Eab848a695518763c24e9625",
+      "fromBlock": 74577535
+    },
+    "blueMarketIds": [
+      "0x8793cf302b8ffd655ab97bd1c695dbd967807e8367a65cb2f4edaf1380ba1bda",
+      "0x9103c3b4e834476c9a62ea009ba2c884ee42e94e6e314a26f04d312434191836"
+    ]
+  },
+  {
+    "network": "ethereum",
+    "chainId": 1,
+    "rpcUrls": [
+      {
+        "env": "ETHEREUM_READ_RPC_URL"
+      },
+      {
+        "env": "ETHEREUM_READ_RPC_FALLBACK_URL"
+      },
+      "https://ethereum-rpc.publicnode.com"
+    ],
+    "archiveRpcUrls": [
+      {
+        "env": "ETHEREUM_ARCHIVE_RPC_URL"
+      },
+      {
+        "env": "ETHEREUM_ARCHIVE_RPC_FALLBACK_URL"
+      }
+    ],
+    "indexerUrl": {
+      "env": "ETHEREUM_INDEXER_URL"
+    },
+    "product": {
+      "address": null,
+      "fromBlock": null
+    },
+    "blueMarketIds": [
+      "0x94b823e6bd8ea533b4e33fbc307faea0b307301bc48763acc4d4aa4def7636cd"
+    ]
+  }
+]

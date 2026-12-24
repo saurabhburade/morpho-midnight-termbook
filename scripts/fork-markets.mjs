@@ -1,132 +1,17 @@
-import { join } from "node:path";
-import {
-  getAddress,
-  zeroAddress,
-  erc20Abi,
-  encodeFunctionData,
-  toHex,
-} from "viem";
-import {
-  midnightAbi,
-  marketId,
-  productAbi,
-  readDeployment,
-} from "../packages/sdk/src/index.ts";
-import { Book } from "../apps/orderbook/src/book.ts";
-import { QuoteStore } from "../apps/orderbook/src/store.ts";
+import { getAddress, erc20Abi, encodeFunctionData, toHex } from "viem";
+import { fixedHex } from "../packages/sdk/src/index.ts";
 
-// The public catalog supplies candidates only. The pinned fork must already
-// contain the template, including the requested loan and collateral addresses.
-export async function findTemplate(client, pin, loan, collateral) {
-  if (loan === collateral)
-    throw new Error("Choose distinct loan and collateral tokens.");
-  const url = new URL("https://api.morpho.org/v0/midnight/markets");
-  url.search = new URLSearchParams({
-    chain_ids: String(pin.chainId),
-    loan_assets: loan,
-    collateral_assets: collateral,
-    active_only: "true",
-    listed: "true",
-    sort_by: "total_units",
-    sort_direction: "desc",
-    limit: "100",
-  });
-  const signal = AbortSignal.timeout(20000);
-  for (;;) {
-    const response = await fetch(url, { signal });
-    if (!response.ok) throw new Error("Midnight catalog unavailable.");
-    const page = await response.json();
-    for (const row of page.data) {
-      if (
-        !row.listed ||
-        row.chain_id !== pin.chainId ||
-        getAddress(row.loan_token) !== loan ||
-        !row.collaterals.some((c) => getAddress(c.token) === collateral)
-      )
-        continue;
-      const market = await client
-        .readContract({
-          address: pin.core,
-          abi: midnightAbi,
-          functionName: "toMarket",
-          args: [row.market_id],
-        })
-        .catch(() => null);
-      if (
-        market &&
-        market.chainId === BigInt(pin.chainId) &&
-        market.midnight === getAddress(pin.core) &&
-        marketId(market) === row.market_id &&
-        market.loanToken === loan &&
-        market.enterGate === zeroAddress &&
-        market.collateralParams.some((c) => c.token === collateral)
-      )
-        return row.market_id;
-    }
-    if (!page.cursor) break;
-    url.searchParams.set("cursor", page.cursor);
-  }
-  throw new Error("No compatible listed Midnight template on this fork.");
-}
-
-export function forkResolver({
-  books,
-  client,
-  pin,
-  network,
-  chainId,
-  deployer,
-  confirm,
-  bytecode,
-  dir,
-  targets,
-  products,
-}) {
-  // Serialize deployments from the same Anvil account to avoid nonce races.
-  let queue = Promise.resolve();
-  return function resolve(payload) {
-    const job = queue.then(async () => {
-      if (payload.chainId !== pin.chainId)
-        throw new Error("Market is on a different fork.");
-      const loan = getAddress(payload.loanToken);
-      const collateral = getAddress(payload.collateralToken);
-      for (const [id, { deployment: d }] of books)
-        if (d.market.loanToken === loan && d.wrapped === collateral)
-          return { id };
-      const template = await findTemplate(client, pin, loan, collateral);
-      const receipt = await confirm(
-        await deployer.deployContract({
-          chain: null,
-          abi: productAbi,
-          bytecode,
-          args: [pin.core, template, collateral, pin.tenors, pin.blueFactory],
-        }),
-      );
-      const product = getAddress(receipt.contractAddress);
-      const deployment = await readDeployment(client, {
-        network,
-        chainId,
-        product,
-        template,
-        wrappedCollateral: collateral,
-      });
-      const id = `anvil-${network}-${product.toLowerCase()}`;
-      books.set(
-        id,
-        new Book(
-          client,
-          deployment,
-          new QuoteStore(join(dir, id)),
-          receipt.blockNumber,
-        ),
-      );
-      products.add(product);
-      for (const token of [loan, collateral, product])
-        targets.add(token.toLowerCase());
-      return { id };
-    });
-    queue = job.catch(() => {});
-    return job;
+// All books were verified at startup against one product on this fork.
+export function forkResolver({ books, pin }) {
+  return async function resolve(payload) {
+    if (payload.chainId !== pin.chainId)
+      throw new Error("Market is on a different fork.");
+    const trade = fixedHex(payload.tradingMarketId, 32);
+    for (const [id, { deployment }] of books)
+      if (deployment.tradingMarketId === trade) return { id };
+    throw new Error(
+      "No verified Midnight mapping for that Blue market on this fork.",
+    );
   };
 }
 

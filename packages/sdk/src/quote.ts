@@ -3,11 +3,18 @@ import {
   type Hex,
   getAddress,
   hashTypedData,
+  keccak256,
+  stringToHex,
   isAddress,
   isHex,
   zeroAddress,
 } from "viem";
 
+export const POLICY_HASH = keccak256(
+  stringToHex(
+    "Blue.singleCollateral.cursor=300000000000000000.rcf=0.gates=0.v1",
+  ),
+);
 export const DAY = 86_400n;
 export const WAD = 10n ** 18n;
 export const CANCELLATION = (1n << 128n) - 1n;
@@ -15,6 +22,7 @@ export const MAX_TICK = 6744;
 export const NO_BLUE_MARKET = `0x${"00".repeat(32)}` as Hex;
 export const quoteTypes = {
   Quote: [
+    { name: "tradingMarketId", type: "bytes32" },
     { name: "maker", type: "address" },
     { name: "buy", type: "bool" },
     { name: "tenor", type: "uint32" },
@@ -24,10 +32,10 @@ export const quoteTypes = {
     { name: "maxAssets", type: "uint128" },
     { name: "continuousFeeCap", type: "uint32" },
     { name: "allowedTaker", type: "address" },
-    { name: "templateCommitment", type: "bytes32" },
+    { name: "policyHash", type: "bytes32" },
     { name: "salt", type: "bytes32" },
-    { name: "wethPerUnitWad", type: "uint128" },
-    { name: "maxWeth", type: "uint128" },
+    { name: "collateralPerUnitWad", type: "uint128" },
+    { name: "maxCollateral", type: "uint128" },
     { name: "blueMarketId", type: "bytes32" },
     { name: "revolving", type: "bool" },
     { name: "lockCollateral", type: "bool" },
@@ -35,6 +43,7 @@ export const quoteTypes = {
 } as const;
 
 export type Quote = {
+  tradingMarketId: Hex;
   maker: Address;
   buy: boolean;
   tenor: number;
@@ -44,10 +53,10 @@ export type Quote = {
   maxAssets: bigint;
   continuousFeeCap: number;
   allowedTaker: Address;
-  templateCommitment: Hex;
+  policyHash: Hex;
   salt: Hex;
-  wethPerUnitWad: bigint;
-  maxWeth: bigint;
+  collateralPerUnitWad: bigint;
+  maxCollateral: bigint;
   blueMarketId: Hex;
   revolving: boolean;
   lockCollateral: boolean;
@@ -69,7 +78,7 @@ export function typedQuote(
   return {
     domain: {
       name: "Morpho Midnight Term Product",
-      version: "3",
+      version: "4",
       chainId,
       verifyingContract,
     },
@@ -125,7 +134,13 @@ function record(value: unknown): Record<string, unknown> {
 
 export function parseSignedQuote(value: unknown): SignedQuote {
   const input = record(value);
-  const q = record(input.quote);
+  return {
+    quote: parseQuote(input.quote),
+    signature: fixedHex(input.signature, 65),
+  };
+}
+export function parseQuote(value: unknown): Quote {
+  const q = record(value);
   if (typeof q.buy !== "boolean")
     throw new Error("Expected buy to be a boolean");
   if (typeof q.revolving !== "boolean")
@@ -133,25 +148,23 @@ export function parseSignedQuote(value: unknown): SignedQuote {
   if (q.lockCollateral !== undefined && typeof q.lockCollateral !== "boolean")
     throw new Error("Expected lockCollateral to be a boolean");
   return {
-    quote: {
-      maker: address(q.maker),
-      buy: q.buy,
-      tenor: Number(uint(q.tenor, 32)),
-      start: uint(q.start, 64),
-      expiry: uint(q.expiry, 64),
-      tick: Number(uint(q.tick, 16)),
-      maxAssets: uint(q.maxAssets, 128),
-      continuousFeeCap: Number(uint(q.continuousFeeCap, 32)),
-      allowedTaker: address(q.allowedTaker ?? zeroAddress),
-      templateCommitment: fixedHex(q.templateCommitment, 32),
-      salt: fixedHex(q.salt, 32),
-      wethPerUnitWad: uint(q.wethPerUnitWad, 128),
-      maxWeth: uint(q.maxWeth, 128),
-      blueMarketId: fixedHex(q.blueMarketId, 32),
-      revolving: q.revolving,
-      lockCollateral: q.lockCollateral ?? false,
-    },
-    signature: fixedHex(input.signature, 65),
+    maker: address(q.maker),
+    buy: q.buy,
+    tenor: Number(uint(q.tenor, 32)),
+    start: uint(q.start, 64),
+    expiry: uint(q.expiry, 64),
+    tick: Number(uint(q.tick, 16)),
+    maxAssets: uint(q.maxAssets, 128),
+    continuousFeeCap: Number(uint(q.continuousFeeCap, 32)),
+    allowedTaker: address(q.allowedTaker ?? zeroAddress),
+    tradingMarketId: fixedHex(q.tradingMarketId, 32),
+    policyHash: fixedHex(q.policyHash, 32),
+    salt: fixedHex(q.salt, 32),
+    collateralPerUnitWad: uint(q.collateralPerUnitWad, 128),
+    maxCollateral: uint(q.maxCollateral, 128),
+    blueMarketId: fixedHex(q.blueMarketId, 32),
+    revolving: q.revolving,
+    lockCollateral: q.lockCollateral ?? false,
   };
 }
 

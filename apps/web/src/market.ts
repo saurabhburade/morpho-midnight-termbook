@@ -1,19 +1,49 @@
+import { bookUrl } from "./book-url.ts";
 import { type Address, type Hex, formatUnits, parseUnits } from "viem";
 import { json } from "../../../packages/sdk/src/quote.ts";
 
+import { matchUnits, settle } from "../../../packages/sdk/src/math.ts";
+export function crossingMatch(bids: QuoteRow[], asks: QuoteRow[]) {
+  const terms = (q: QuoteRow) => ({
+    ...q,
+    unitPrice: BigInt(q.unitPrice),
+    settlementFee: BigInt(q.settlementFee),
+    estimatedUnits: BigInt(q.estimatedUnits),
+    collateralUnits: BigInt(q.collateralUnits ?? 0),
+    remaining: BigInt(q.remaining),
+  });
+  for (const bid of bids)
+    for (const ask of asks) {
+      if (BigInt(ask.unitPrice) > BigInt(bid.unitPrice)) break;
+      const units = matchUnits(terms(bid), terms(ask));
+      if (units > 0n)
+        return {
+          bid,
+          ask,
+          units,
+          ...settle(true, bid.tick, BigInt(bid.settlementFee), units),
+        };
+    }
+}
+export type Match = NonNullable<ReturnType<typeof crossingMatch>>;
 export const DAY = 86_400;
 export type Network = "ethereum" | "base";
 export type Funding = "wallet" | "blue" | "collateral" | "escrow";
 export type Side = "borrow" | "lend";
+export type QuoteAction = "cancel" | "cancel-and-withdraw" | "withdraw-blue";
 
 export type Deployment = {
+  blueMarketId?: Hex;
   id: string;
   network: Network;
   chainId: number;
   canonicalChainId: number;
   core: Address;
   product: Address;
-  template: Hex;
+  lltv?: string;
+  oracle?: Address;
+  tradingMarketId: Hex;
+  policyHash: Hex;
   tenors: number[];
   loanToken: Address;
   loanSymbol: string;
@@ -27,7 +57,10 @@ export type Deployment = {
 export type QuoteRow = {
   receivedAt?: string;
   maxAssets?: string;
-  maxWeth?: string;
+  maxCollateral?: string;
+  consumed?: string;
+  collateralPerUnitWad?: string;
+  remainingCollateral?: string;
   revolving?: boolean;
   lockCollateral?: boolean;
   id: Hex;
@@ -35,16 +68,21 @@ export type QuoteRow = {
   buy: boolean;
   tick: number;
   tenor: number;
+  start?: string;
   expiry: string;
   status: string;
   unitPrice: string;
   indicatedAprWad: string | null;
   remaining: string;
   estimatedUnits: string;
+  collateralUnits?: string;
   availableAssets?: string;
   settlementFee: string;
+  continuousFeeCap?: number;
   fundingStatus?: string | null;
   fundingSource: Funding;
+  blueMarketId?: Hex | null;
+  fundingCallback?: Address | null;
   funding: string;
   allowedTaker: Address;
 };
@@ -66,7 +104,7 @@ export type QuoteDraft = Partial<
     | "hours"
     | "funding"
     | "blueMarket"
-    | "maxWeth"
+    | "maxCollateral"
     | "lockCollateral"
   >
 >;
@@ -81,7 +119,9 @@ export type QuoteInput = {
   funding: "wallet" | "blue";
   blueMarket: string;
   collateralPerUnitWad: bigint;
-  maxWeth: string;
+  maxCollateral: string;
+  directWallet?: boolean;
+  revolving?: boolean;
   lockCollateral?: boolean;
 };
 
@@ -206,7 +246,7 @@ export async function request<T>(
   path: string,
   options?: { body?: unknown; signal?: AbortSignal },
 ): Promise<T> {
-  const response = await fetch(`/api${path}`, {
+  const response = await fetch(bookUrl(path), {
     signal: options?.signal,
     ...(options?.body === undefined
       ? {}
@@ -221,4 +261,32 @@ export async function request<T>(
     throw new Error(payload?.error ?? "Quote book is unavailable.");
   }
   return (await response.json()) as T;
+}
+
+export type HostedChain = {
+  network: Network;
+  chainId: number;
+  blueMarketId?: string;
+};
+export const liveChain = (id: number) => id === 1 || id === 8453;
+export function matchesProductMarket(
+  profile: Pick<
+    Deployment,
+    "chainId" | "blueMarketId" | "loanToken" | "wrappedCollateral"
+  >,
+  market: {
+    chainId: number;
+    id: string;
+    loanToken: string;
+    collateralToken: string;
+  },
+) {
+  return (
+    liveChain(profile.chainId) &&
+    market.chainId === profile.chainId &&
+    profile.blueMarketId?.toLowerCase() === market.id.toLowerCase() &&
+    profile.loanToken.toLowerCase() === market.loanToken.toLowerCase() &&
+    profile.wrappedCollateral.toLowerCase() ===
+      market.collateralToken.toLowerCase()
+  );
 }

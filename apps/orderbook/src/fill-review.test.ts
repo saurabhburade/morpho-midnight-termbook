@@ -19,7 +19,8 @@ const taker = "0x0000000000000000000000000000000000000002";
 
 function setup(buy = false) {
   const deployment = {
-    template: id(9),
+    tradingMarketId: id(15),
+    policyHash: id(9),
     product: maker,
     wrappedIndex: 0,
     market: { collateralParams: [{ oracle: maker, lltv: (WAD * 8n) / 10n }] },
@@ -35,14 +36,15 @@ function setup(buy = false) {
       start: now - 10n,
       expiry: now + 1000n,
       tick,
-      templateCommitment: deployment.template,
+      tradingMarketId: deployment.tradingMarketId,
+      policyHash: deployment.policyHash,
       allowedTaker: zeroAddress,
       salt: id(salt),
       blueMarketId: NO_BLUE_MARKET,
       maxAssets: 1000000n,
       continuousFeeCap: 0,
-      wethPerUnitWad: buy ? 0n : WAD,
-      maxWeth: buy ? 0n : 1000000n,
+      collateralPerUnitWad: buy ? 0n : WAD,
+      maxCollateral: buy ? 0n : 1000000n,
       revolving: false,
       lockCollateral: false,
     },
@@ -86,7 +88,7 @@ function setup(buy = false) {
       fundingSource: buy ? "wallet" : "collateral",
       fundingCallback: null,
       funding: invalid.has(digest) ? 0n : 1000000n,
-      wethPosted: 0n,
+      collateralPosted: 0n,
       remainingCollateral: 1000000n,
       collateralUnits: 1000000n,
       availableAssets: 1000000n,
@@ -279,7 +281,7 @@ test("publication requires full quote escrow, independently of wallet approval",
   const q = { ...entries[0].signed.quote, lockCollateral: true };
   const digest = digestQuote(1, book.product, q);
   const put = vi.spyOn(book.store, "put").mockResolvedValue(true);
-  let escrow = q.maxWeth - 1n;
+  let escrow = q.maxCollateral - 1n;
   Object.assign(book.client, {
     readContract: async ({ functionName }: { functionName: string }) => {
       if (functionName === "validateQuote") return digest;
@@ -292,7 +294,7 @@ test("publication requires full quote escrow, independently of wallet approval",
   const signed = { quote: q, signature: "0x" as Hex };
   await expect(book.publish(signed)).rejects.toThrow("fully funded in escrow");
   expect(put).not.toHaveBeenCalled();
-  escrow = q.maxWeth;
+  escrow = q.maxCollateral;
   await expect(book.publish(signed)).resolves.toEqual({
     id: digest,
     created: true,

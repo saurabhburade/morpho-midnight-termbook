@@ -42,7 +42,11 @@ import {
   typedQuote,
   uint,
 } from "../../../packages/sdk/src/index.ts";
-import { configuredProfiles, selectProfile } from "../../deployment-config.ts";
+import {
+  configuredProfiles,
+  selectProfile,
+  listedIds,
+} from "../../deployment-config.ts";
 import {
   balances,
   deltas,
@@ -52,20 +56,20 @@ import {
 } from "./commands.ts";
 
 const usage = `pnpm cli <command> [options]
-  Use --deployment ID with TERM_DEPLOYMENTS_FILE.
+  Select --trading-market BLUE_ID within the configured chain. Use --deployment ID to disambiguate chains.
   deployments
   sign lend|borrow --tenor 90 --cap LOAN_TOKENS --expires-in SECONDS --tick TICK [--start UNIX] [--allowed-taker ADDRESS]
       Use --apr PERCENT instead of --tick for a proposed grid price.
       Lend uses wallet funding by default. Add --revolving for reusable wallet bids. Use --blue-market ID --salt SALT for a funded Blue callback.
-      Borrow requires --weth-per-unit-wad INTEGER and --max-weth WEI. Use --publish to post the signature.
+      Borrow requires --collateral-per-unit-wad INTEGER and --max-collateral RAW_UNITS. Use --publish to post the signature.
   blue-supply --blue-market ID --amount RAW_ASSETS [--salt SALT]
   blue-withdraw --blue-market ID --salt SALT --amount RAW_ASSETS|all
   publish --file PATH
   book [--tenor DAYS] [--json]
   quote --id DIGEST [--json]
   authorize [--revoke]
-  approve --token loan|weth|ADDRESS --spender core|product --amount RAW_UNITS
-  fill --id DIGEST --units RAW_UNITS --limit RAW_ASSETS [--collateral WEI] [--index 1]
+  approve --token loan|collateral|ADDRESS --spender core|product --amount RAW_UNITS
+  fill --id DIGEST --units RAW_UNITS --limit RAW_ASSETS [--collateral RAW_UNITS] [--index 1]
   cancel --id DIGEST
   position --market ID --user ADDRESS
   repay|redeem --market ID --units RAW_UNITS
@@ -150,9 +154,12 @@ export function printBook(book: WireBook) {
 export function bookApi(
   base = process.env.BOOK_URL ?? "http://127.0.0.1:8080",
   deployment?: string,
+  tradingMarketId?: Hex,
 ) {
   return async (path: string, payload?: unknown): Promise<unknown> => {
     const url = new URL(path, base);
+    if (tradingMarketId)
+      url.searchParams.set("tradingMarketId", tradingMarketId);
     if (deployment) url.searchParams.set("deployment", deployment);
     const result = await fetch(
       url,
@@ -201,12 +208,15 @@ export async function main(argv: string[]) {
       help: { type: "boolean" },
       tenor: { type: "string" },
       deployment: { type: "string" },
+      "trading-market": { type: "string" },
       cap: { type: "string" },
       "expires-in": { type: "string" },
       start: { type: "string" },
       tick: { type: "string" },
       apr: { type: "string" },
       "fee-cap": { type: "string" },
+      "collateral-per-unit-wad": { type: "string" },
+      "max-collateral": { type: "string" },
       "weth-per-unit-wad": { type: "string" },
       "max-weth": { type: "string" },
       "allowed-taker": { type: "string" },
@@ -239,8 +249,23 @@ export async function main(argv: string[]) {
     output(await bookApi()("/deployments"));
     return;
   }
-  const profile = selectProfile(await configuredProfiles(), values.deployment);
-  const api = bookApi(undefined, profile?.id);
+  const profiles = await configuredProfiles();
+  const trading = values["trading-market"]
+    ? fixedHex(values["trading-market"], 32)
+    : undefined;
+  const selected = selectProfile(profiles, values.deployment);
+  const ids = await listedIds(selected?.network ?? "ethereum");
+  const tradingMarketId = trading ?? (ids.length === 1 ? ids[0] : undefined);
+  if (!tradingMarketId)
+    throw new Error(
+      "Specify --trading-market BLUE_ID for the selected network",
+    );
+  const profile = selected ? { ...selected, tradingMarketId } : undefined;
+  const api = bookApi(
+    undefined,
+    profile ? `${profile.id}-${tradingMarketId}` : undefined,
+    tradingMarketId,
+  );
   if (command === "publish") {
     if (!values.file) throw new Error("--file is required");
     output(
@@ -266,6 +291,7 @@ export async function main(argv: string[]) {
       client,
       profile ?? {
         network: "ethereum",
+        tradingMarketId,
         chainId: await client.getChainId(),
         product: address(process.env.PRODUCT_ADDRESS),
       },
@@ -299,7 +325,7 @@ export async function main(argv: string[]) {
       tenors.map(
         (tenor) =>
           api(
-            `/book?tenor=${tenor}&template=${deployment.template}`,
+            `/book?tenor=${tenor}&tradingMarketId=${deployment.tradingMarketId}`,
           ) as Promise<WireBook>,
       ),
     );
@@ -334,6 +360,7 @@ export async function main(argv: string[]) {
     const marketTerms = await previewMarketTerms(
       reader,
       deployment.product,
+      deployment.tradingMarketId,
       marketTenor,
       block.timestamp,
       block.number,
@@ -362,13 +389,22 @@ export async function main(argv: string[]) {
       allowedTaker: values["allowed-taker"]
         ? address(values["allowed-taker"])
         : zeroAddress,
-      templateCommitment: deployment.template,
+      tradingMarketId: deployment.tradingMarketId,
+      policyHash: deployment.policyHash,
       salt: values.salt
         ? fixedHex(values.salt, 32)
         : `0x${randomBytes(32).toString("hex")}`,
-      wethPerUnitWad:
-        side === "borrow" ? uint(values["weth-per-unit-wad"], 128) : 0n,
-      maxWeth: side === "borrow" ? uint(values["max-weth"], 128) : 0n,
+      collateralPerUnitWad:
+        side === "borrow"
+          ? uint(
+              values["collateral-per-unit-wad"] ?? values["weth-per-unit-wad"],
+              128,
+            )
+          : 0n,
+      maxCollateral:
+        side === "borrow"
+          ? uint(values["max-collateral"] ?? values["max-weth"], 128)
+          : 0n,
       revolving: values.revolving ?? false,
       lockCollateral: false,
       blueMarketId: values["blue-market"]
@@ -451,6 +487,8 @@ export async function main(argv: string[]) {
     };
     const signed = parseSignedQuote(result.signed);
     if (
+      signed.quote.tradingMarketId !== deployment.tradingMarketId ||
+      signed.quote.policyHash !== deployment.policyHash ||
       digestQuote(chainId, product.address, signed.quote) !== result.id ||
       result.id !== fixedHex(values.id, 32)
     ) {
@@ -577,7 +615,7 @@ export async function main(argv: string[]) {
     let token =
       name === "loan" || name === deployment.loanSymbol.toLowerCase()
         ? loanToken
-        : name === "weth"
+        : name === "collateral" || name === "weth"
           ? deployment.wrapped
           : undefined;
     if (name && isAddress(name)) {

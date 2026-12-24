@@ -15,12 +15,14 @@ abstract contract QuoteSetup is TestBase {
         vm.chainId(1);
         vm.warp(TIME);
         _actors();
-        vm.mockCall(address(MIDNIGHT), abi.encodeCall(IMidnight.toMarket, (TEMPLATE)), abi.encode(_canonical()));
-        product = new TermProduct(MIDNIGHT, TEMPLATE, WETH, _tenors(), _factory());
+        _mockBlue(address(MIDNIGHT), USDC, WETH);
+        _eq(tradingId, TRADE);
+        vm.mockCall(address(MIDNIGHT), abi.encodeWithSignature("toMarket(bytes32)"), abi.encode(_rolling()));
+        product = new TermProduct(MIDNIGHT, _tenors(), _factory());
     }
 
     function _factory() internal pure virtual returns (IBlueBuyCallbackFactory) {
-        return NO_BLUE_FACTORY;
+        return ETH_BLUE_FACTORY;
     }
 }
 
@@ -28,20 +30,22 @@ contract QuoteTest is QuoteSetup {
     function testExactMarketMaturityAndAllImmutableFieldsForEachTenor() public view {
         uint32[] memory enabled = product.tenors();
         for (uint256 i; i < enabled.length; ++i) {
-            Market memory expected = _canonical();
+            Market memory expected = _rolling();
             expected.maturity = TIME + enabled[i];
-            _eq(keccak256(abi.encode(product.marketAt(enabled[i], TIME))), keccak256(abi.encode(expected)));
+            _eq(keccak256(abi.encode(product.marketAt(TRADE, enabled[i], TIME))), keccak256(abi.encode(expected)));
         }
-        _eq(IdLib.toId(product.canonicalMarket()), TEMPLATE);
+        Market memory source = product.resolver().resolve(TRADE);
+        _eq(IdLib.toId(source), IdLib.toId(_rolling()));
     }
 
     function testIsolatedChainRebindPreservesConfiguration() public {
         vm.chainId(31337);
-        Market memory expected = _canonical();
+        Market memory expected = _rolling();
         expected.chainId = 31337;
         expected.maturity = TIME + 90 days;
-        _eq(keccak256(abi.encode(product.marketAt(90 days, TIME))), keccak256(abi.encode(expected)));
-        _eq(product.canonicalMarket().chainId, 1);
+        _eq(keccak256(abi.encode(product.marketAt(TRADE, 90 days, TIME))), keccak256(abi.encode(expected)));
+        Market memory source = product.resolver().resolve(TRADE);
+        _eq(source.chainId, 31337);
     }
 
     function testBadWindowAndUnsupportedTenor() public {
@@ -59,14 +63,14 @@ contract QuoteTest is QuoteSetup {
 
     function testMarketPreviewRejectsDisabledTenor() public {
         vm.expectRevert(TermProduct.InvalidTenor.selector);
-        product.marketAt(31 days, TIME);
+        product.marketAt(TRADE, 31 days, TIME);
         vm.expectRevert(TermProduct.InvalidTenor.selector);
-        product.marketTerms(31 days, TIME);
+        product.marketTerms(TRADE, 31 days, TIME);
     }
 
     function testDeploymentRejectsEmptyAndInvalidTenorLists() public {
         vm.expectRevert(TermProduct.InvalidTenor.selector);
-        new TermProduct(MIDNIGHT, TEMPLATE, WETH, new uint32[](0), NO_BLUE_FACTORY);
+        new TermProduct(MIDNIGHT, new uint32[](0), ETH_BLUE_FACTORY);
 
         uint32[] memory terms = new uint32[](2);
         terms[0] = 14 days;
@@ -74,27 +78,23 @@ contract QuoteTest is QuoteSetup {
         for (uint256 i; i < invalid.length; ++i) {
             terms[1] = invalid[i];
             vm.expectRevert(TermProduct.InvalidTenor.selector);
-            new TermProduct(MIDNIGHT, TEMPLATE, WETH, terms, NO_BLUE_FACTORY);
+            new TermProduct(MIDNIGHT, terms, ETH_BLUE_FACTORY);
         }
 
         terms[1] = 36_500 days;
-        TermProduct custom = new TermProduct(MIDNIGHT, TEMPLATE, WETH, terms, NO_BLUE_FACTORY);
+        TermProduct custom = new TermProduct(MIDNIGHT, terms, ETH_BLUE_FACTORY);
         _eq(keccak256(abi.encode(custom.tenors())), keccak256(abi.encode(terms)));
-        _eq(custom.marketAt(36_500 days, TIME).maturity, uint256(TIME) + 36_500 days);
+        _eq(custom.marketAt(TRADE, 36_500 days, TIME).maturity, uint256(TIME) + 36_500 days);
     }
 
-    function testDeploymentRejectsInvalidTemplateAndMissingWrappedCollateral() public {
-        vm.expectRevert(TermProduct.InvalidTemplate.selector);
-        new TermProduct(MIDNIGHT, TEMPLATE, address(0), _tenors(), NO_BLUE_FACTORY);
-        vm.expectRevert(TermProduct.InvalidTemplate.selector);
-        new TermProduct(MIDNIGHT, TEMPLATE, USDC, _tenors(), NO_BLUE_FACTORY);
-        vm.expectRevert(TermProduct.InvalidTemplate.selector);
-        new TermProduct(MIDNIGHT, TEMPLATE, third, _tenors(), NO_BLUE_FACTORY);
-
-        bytes32 wrongId = bytes32(uint256(7));
-        vm.mockCall(address(MIDNIGHT), abi.encodeCall(IMidnight.toMarket, (wrongId)), abi.encode(_canonical()));
-        vm.expectRevert(TermProduct.InvalidTemplate.selector);
-        new TermProduct(MIDNIGHT, wrongId, WETH, _tenors(), NO_BLUE_FACTORY);
+    function testRejectsUnknownOrMismatchedMarket() public {
+        vm.expectRevert(TermProduct.InvalidMarket.selector);
+        product.marketAt(bytes32(0), 30 days, TIME);
+        vm.expectRevert(TermProduct.InvalidMarket.selector);
+        product.marketAt(bytes32(uint256(7)), 30 days, TIME);
+        vm.mockCall(address(MIDNIGHT), abi.encodeCall(IMidnight.isLltvEnabled, (0.86e18)), abi.encode(false));
+        vm.expectRevert(TermProduct.InvalidMarket.selector);
+        product.marketAt(TRADE, 30 days, TIME);
     }
 
     function testStaticQuoteRejectsZeroAndSideInconsistentTerms() public {
@@ -110,10 +110,10 @@ contract QuoteTest is QuoteSetup {
                 q.expiry = 0;
                 reason = TermProduct.InvalidWindow.selector;
             }
-            if (i == 4) q.wethPerUnitWad = 1;
-            if (i == 5) q.maxWeth = 1;
-            if (i == 6) q.wethPerUnitWad = 0;
-            if (i == 7) q.maxWeth = 0;
+            if (i == 4) q.collateralPerUnitWad = 1;
+            if (i == 5) q.maxCollateral = 1;
+            if (i == 6) q.collateralPerUnitWad = 0;
+            if (i == 7) q.maxCollateral = 0;
             bytes memory sig = _signature(q);
             vm.expectRevert(reason);
             product.validateQuote(q, sig);
@@ -136,7 +136,7 @@ contract QuoteTest is QuoteSetup {
     function testSignatureCannotReplayAcrossProductsOrChainIds() public {
         TermProduct.Quote memory q = _quote(true);
         bytes memory sig = _signature(q);
-        TermProduct other = new TermProduct(MIDNIGHT, TEMPLATE, WETH, _tenors(), NO_BLUE_FACTORY);
+        TermProduct other = new TermProduct(MIDNIGHT, _tenors(), ETH_BLUE_FACTORY);
         vm.expectRevert(TermProduct.InvalidSignature.selector);
         other.validateQuote(q, sig);
         vm.chainId(31337);
@@ -164,12 +164,12 @@ contract QuoteTest is QuoteSetup {
             if (i == 7) ++q.continuousFeeCap;
             if (i == 8) q.allowedTaker = third;
             if (i == 9) {
-                q.templateCommitment = bytes32(uint256(7));
-                reason = TermProduct.InvalidTemplate.selector;
+                q.policyHash = bytes32(uint256(7));
+                reason = TermProduct.InvalidMarket.selector;
             }
             if (i == 10) q.salt = bytes32(uint256(7));
-            if (i == 11) --q.wethPerUnitWad;
-            if (i == 12) --q.maxWeth;
+            if (i == 11) --q.collateralPerUnitWad;
+            if (i == 12) --q.maxCollateral;
             require(_group(q) != _group(baseline), "unsigned field");
             vm.expectRevert(reason);
             product.validateQuote(q, signature);
@@ -193,9 +193,9 @@ contract QuoteTest is QuoteSetup {
 
     function testFuzz_ExactMaturityAndNativeMarketId(uint40 timestamp, uint8 i) public view {
         uint32 tenor = _tenors()[i % 3];
-        Market memory market = product.marketAt(tenor, timestamp);
+        Market memory market = product.marketAt(TRADE, tenor, timestamp);
         _eq(market.maturity, uint256(timestamp) + tenor);
-        Market memory same = _canonical();
+        Market memory same = _rolling();
         same.maturity = market.maturity;
         _eq(IdLib.toId(market), IdLib.toId(same));
         ++same.maturity;
@@ -232,7 +232,7 @@ contract QuoteFuzzTest is QuoteSetup {
 
         // A fresh copy prevents one mutation from affecting the next field check.
         bytes memory encoded = abi.encode(quote);
-        for (uint256 field; field < 16; ++field) {
+        for (uint256 field; field < 17; ++field) {
             TermProduct.Quote memory changed = abi.decode(encoded, (TermProduct.Quote));
             bytes4 reason = _changeSignedField(changed, field);
             require(_group(changed) != group, "field did not change the group");
@@ -266,7 +266,7 @@ contract QuoteFuzzTest is QuoteSetup {
             quote.tick = uint16(MAX_TICK + 1);
             reason = TermProduct.InvalidTick.selector;
         }
-        if (fault == 7) quote.wethPerUnitWad = quote.buy ? 1 : 0;
+        if (fault == 7) quote.collateralPerUnitWad = quote.buy ? 1 : 0;
         bytes memory signature = _sign(quote, key);
         vm.expectRevert(reason);
         product.validateQuote(quote, signature);
@@ -286,9 +286,10 @@ contract QuoteFuzzTest is QuoteSetup {
         if (TickLib.tickToPrice(quote.tick) == 0) quote.tick = TICK;
         quote.maxAssets = 1 + quote.maxAssets % (type(uint128).max - 1);
         if (quote.allowedTaker == quote.maker) quote.allowedTaker = address(0);
-        quote.templateCommitment = TEMPLATE;
-        quote.wethPerUnitWad = quote.buy ? 0 : (quote.wethPerUnitWad == 0 ? 1 : quote.wethPerUnitWad);
-        quote.maxWeth = quote.buy ? 0 : (quote.maxWeth == 0 ? 1 : quote.maxWeth);
+        quote.tradingMarketId = TRADE;
+        quote.policyHash = POLICY;
+        quote.collateralPerUnitWad = quote.buy ? 0 : (quote.collateralPerUnitWad == 0 ? 1 : quote.collateralPerUnitWad);
+        quote.maxCollateral = quote.buy ? 0 : (quote.maxCollateral == 0 ? 1 : quote.maxCollateral);
         if (mode % 3 != 2) quote.blueMarketId = bytes32(0);
         else if (quote.blueMarketId == bytes32(0)) quote.blueMarketId = bytes32(uint256(1));
         quote.revolving = false;
@@ -298,6 +299,10 @@ contract QuoteFuzzTest is QuoteSetup {
 
     function _changeSignedField(TermProduct.Quote memory quote, uint256 field) private view returns (bytes4 reason) {
         reason = TermProduct.InvalidSignature.selector;
+        if (field == 16) {
+            quote.tradingMarketId = bytes32(0);
+            return TermProduct.InvalidMarket.selector;
+        }
         if (field == 0) {
             address replacement = lender;
             if (replacement == quote.maker || replacement == quote.allowedTaker) replacement = borrower;
@@ -323,16 +328,16 @@ contract QuoteFuzzTest is QuoteSetup {
             quote.allowedTaker = quote.allowedTaker != address(0) ? address(0) : (quote.maker == third ? lender : third);
         }
         if (field == 9) {
-            quote.templateCommitment ^= bytes32(uint256(1));
-            return TermProduct.InvalidTemplate.selector;
+            quote.policyHash ^= bytes32(uint256(1));
+            return TermProduct.InvalidMarket.selector;
         }
         if (field == 10) quote.salt ^= bytes32(uint256(1));
         if (field == 11) {
-            quote.wethPerUnitWad = quote.wethPerUnitWad == 1 ? 2 : 1;
+            quote.collateralPerUnitWad = quote.collateralPerUnitWad == 1 ? 2 : 1;
             if (quote.buy) return TermProduct.InvalidQuote.selector;
         }
         if (field == 12) {
-            quote.maxWeth = quote.maxWeth == 1 ? 2 : 1;
+            quote.maxCollateral = quote.maxCollateral == 1 ? 2 : 1;
             if (quote.buy) return TermProduct.InvalidQuote.selector;
         }
         if (field == 15) {

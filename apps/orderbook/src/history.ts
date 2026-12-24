@@ -1,4 +1,13 @@
 import {
+  indexerHeaders,
+  checkLocalBase,
+  localBaseGraphql,
+} from "./indexer-headers.ts";
+import {
+  rateHistory,
+  marketRateSamples,
+} from "../../../packages/sdk/src/rate-history.ts";
+import {
   address,
   fixedHex,
   tickPrice,
@@ -8,6 +17,8 @@ import { executionApy } from "../../../packages/sdk/src/yield.ts";
 import type { Book } from "./book.ts";
 
 type IndexedFill = {
+  tradingMarketId: string;
+  policyHash: string;
   digest: string;
   group: string;
   marketId: string;
@@ -25,9 +36,9 @@ type IndexedFill = {
   logIndex: number;
 };
 
-const query = `query History($chain: Int!, $product: String!, $tenor: numeric!, $from: numeric!, $to: numeric!, $offset: Int!) {
-  Fill(where: {chainId: {_eq: $chain}, product_id: {_eq: $product}, tenor: {_eq: $tenor}, executionTimestamp: {_gte: $from, _lte: $to}}, order_by: [{blockNumber: asc}, {logIndex: asc}], limit: 1000, offset: $offset) {
-    digest group marketId maker taker buy tenor maturity units buyerAssets sellerAssets executionTimestamp blockNumber transactionHash logIndex
+const query = `query History($chain: Int!, $product: String!, $trade:String!, $policyHash:String!, $tenor: numeric!, $from: numeric!, $to: numeric!, $offset: Int!) {
+  Fill(where: {chainId: {_eq: $chain}, product_id: {_eq: $product}, tradingMarketId:{_eq:$trade},policyHash:{_eq:$policyHash}, tenor: {_eq: $tenor}, executionTimestamp: {_gte: $from, _lte: $to}}, order_by: [{blockNumber: asc}, {logIndex: asc}], limit: 1000, offset: $offset) {
+    digest group marketId tradingMarketId policyHash maker taker buy tenor maturity units buyerAssets sellerAssets executionTimestamp blockNumber transactionHash logIndex
   }
 }`;
 
@@ -42,17 +53,14 @@ async function indexedFills(
   for (let offset = 0; offset < 10_000; offset += 1000) {
     const response = await fetch(url, {
       method: "POST",
-      headers: {
-        "content-type": "application/json",
-        ...(process.env.INDEXER_ADMIN_SECRET
-          ? { "x-hasura-admin-secret": process.env.INDEXER_ADMIN_SECRET }
-          : {}),
-      },
+      headers: indexerHeaders(book.deployment.chainId, url),
       body: JSON.stringify({
         query,
         variables: {
           chain: book.deployment.chainId,
           product: book.product.toLowerCase(),
+          trade: book.deployment.tradingMarketId,
+          policyHash: book.deployment.policyHash,
           tenor: String(tenor),
           from: String(from),
           to: String(to),
@@ -71,6 +79,8 @@ async function indexedFills(
       throw new Error("Indexer history query failed");
     rows.push(
       ...payload.data.Fill.map((fill) => ({
+        tradingMarketId: fixedHex(fill.tradingMarketId, 32),
+        policyHash: fixedHex(fill.policyHash, 32),
         digest: fixedHex(fill.digest, 32),
         group: fixedHex(fill.group, 32),
         marketId: fixedHex(fill.marketId, 32),
@@ -98,6 +108,7 @@ export async function productHistory(
   tenor: number,
   window: number,
   indexerUrl?: string,
+  includePublications = true,
 ) {
   if (!book.deployment.tenors.includes(tenor))
     throw new RangeError("Unsupported tenor");
@@ -108,16 +119,41 @@ export async function productHistory(
     snapshot.timestamp > BigInt(window)
       ? snapshot.timestamp - BigInt(window)
       : 0n;
+  let source = "rpc";
+  async function loadFills() {
+    if (indexerUrl) {
+      try {
+        await checkLocalBase(
+          indexerUrl,
+          book.deployment.chainId,
+          book.fromBlock,
+          snapshot.blockNumber,
+        );
+        const indexed = await indexedFills(
+          indexerUrl,
+          book,
+          tenor,
+          start,
+          snapshot.timestamp,
+        );
+        source = "envio";
+        return indexed;
+      } catch (error) {
+        if (indexerUrl !== localBaseGraphql || book.deployment.chainId !== 8453)
+          throw error;
+      }
+    }
+    return book.fills(undefined, snapshot.blockNumber);
+  }
   const [fills, quotes] = await Promise.all([
-    indexerUrl
-      ? indexedFills(indexerUrl, book, tenor, start, snapshot.timestamp)
-      : book.fills(undefined, snapshot.blockNumber),
-    book.store.all(),
+    loadFills(),
+    includePublications ? book.store.all() : [],
   ]);
   return {
-    source: indexerUrl ? "envio" : "rpc",
+    source,
     chainId: book.deployment.chainId,
     product: book.product,
+    tradingMarketId: book.deployment.tradingMarketId,
     tenor,
     start,
     end: snapshot.timestamp,
@@ -125,6 +161,8 @@ export async function productHistory(
     publications: quotes
       .flatMap(({ id, signed: { quote }, publication }) =>
         publication &&
+        quote.tradingMarketId === book.deployment.tradingMarketId &&
+        quote.policyHash === book.deployment.policyHash &&
         quote.tenor === tenor &&
         publication.timestamp >= start &&
         publication.timestamp <= snapshot.timestamp
@@ -157,6 +195,8 @@ export async function productHistory(
     fills: fills
       .filter(
         (fill) =>
+          fill.tradingMarketId === book.deployment.tradingMarketId &&
+          fill.policyHash === book.deployment.policyHash &&
           fill.tenor === tenor &&
           fill.executionTimestamp >= start &&
           fill.executionTimestamp <= snapshot.timestamp &&
@@ -175,4 +215,62 @@ export async function productHistory(
         borrowApy: executionApy(fill.units, fill.sellerAssets, tenor),
       })),
   };
+}
+
+export function chartSeries(
+  history: {
+    end: string | bigint;
+    source: string;
+    fills: {
+      buy: boolean;
+      executionTimestamp: string | bigint;
+      units: string | bigint;
+      buyerAssets: string | bigint;
+      sellerAssets: string | bigint;
+    }[];
+  },
+  tenor: number,
+  window: number,
+  interval: number,
+) {
+  const trades = history.fills.map((fill) => ({
+    event_type: fill.buy ? "lend" : "borrow",
+    created_at: Number(fill.executionTimestamp),
+    maturity: Number(fill.executionTimestamp) + tenor,
+    data: {
+      units: String(fill.units),
+      assets: String(fill.buy ? fill.buyerAssets : fill.sellerAssets),
+    },
+  }));
+  const bars = rateHistory(trades, Number(history.end), {
+    interval,
+    window,
+    lastExecuted: true,
+  });
+  return {
+    ...bars,
+    source: history.source,
+    tenor,
+    window,
+    interval,
+    samples: marketRateSamples(bars, interval, true),
+  };
+}
+
+export async function productChart(
+  book: Book,
+  tenor: number,
+  window: number,
+  interval: number,
+) {
+  if (interval < 60 || interval > window || window > interval * 2000)
+    throw new RangeError("Expected 1 to 2000 intervals of at least a minute");
+  const history = await productHistory(
+    book,
+    tenor,
+    window,
+    book.indexerUrl ?? process.env.INDEXER_URL,
+    false,
+  );
+  return chartSeries(history, tenor, window, interval);
 }

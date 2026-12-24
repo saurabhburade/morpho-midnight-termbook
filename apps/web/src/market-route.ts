@@ -1,7 +1,14 @@
-import { useQueries, useQuery } from "@tanstack/react-query";
+import type { Deployment } from "./market";
+import { skipToken, useQueries, useQuery } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
-import { listBlueMarkets, listCatalogPairs } from "./market-catalog";
-import { MORPHO_GRAPHQL_CACHE_MS } from "../../../packages/sdk/src/morpho-graphql.ts";
+import {
+  type BlueMarket,
+  configuredMarkets,
+  pairKey,
+  readDisplayPrice,
+  listCatalogPairs,
+} from "./market-catalog";
+import { PRICE_CACHE_MS } from "./portfolio-prices";
 
 export function marketRoute(path: string) {
   if (path === "/" || path === "/portfolio") return undefined;
@@ -19,64 +26,71 @@ function subscribe(listener: () => void) {
   };
 }
 
-export function navigateMarket(id?: string) {
+export function navigateMarket(id?: string, chainId?: number) {
   const path = id ? `/${id.toLowerCase()}` : "/";
-  if (location.pathname === path) return;
-  history.pushState(null, "", path);
+  const target =
+    path + (chainId ? `?chainId=${chainId}` : (location.search ?? ""));
+  if (location.pathname + (location.search ?? "") === target) return;
+  history.pushState(null, "", target);
   window.dispatchEvent(new Event("marketchange"));
 }
 
-export function blueCatalog(chainId: number) {
+export function midnightCatalog(pair?: BlueMarket) {
   return {
-    queryKey: ["blue-markets", chainId],
+    queryKey: ["midnight-listed-pairs", pair?.chainId, pair && pairKey(pair)],
     queryFn: ({ signal }: { signal: AbortSignal }) =>
-      listBlueMarkets(chainId, signal),
-    staleTime: MORPHO_GRAPHQL_CACHE_MS,
-    refetchInterval: MORPHO_GRAPHQL_CACHE_MS,
-    gcTime: 60 * 60_000,
-    retry: 1,
-  };
-}
-
-export function midnightCatalog(chainId: number) {
-  return {
-    queryKey: ["midnight-listed-pairs", chainId],
-    queryFn: ({ signal }: { signal: AbortSignal }) =>
-      listCatalogPairs(chainId, signal),
+      pair ? listCatalogPairs(pair.chainId, signal, pair) : Promise.resolve([]),
     staleTime: 60_000,
+    retry: false,
   };
 }
-export function useMidnightPairs(chainId: number) {
-  return useQuery({
-    ...midnightCatalog(chainId),
-    select: (pairs) => new Map(pairs.map((pair) => [pair.id, pair.market])),
-  });
+export function useListedBooks() {
+  return (
+    useQuery<{ profiles: Deployment[] }>({
+      queryKey: ["deployment-registry"],
+      queryFn: skipToken,
+    }).data?.profiles ?? []
+  );
 }
 
-export function useMarketRoute() {
+export function resolveMarket(path: string, chainId?: number) {
+  const rows = configuredMarkets(chainId);
+  const id = marketRoute(path);
+  if (path === "/") return rows[0];
+  return rows.find((row) => row.id === id);
+}
+
+export function useMarketRoute(chainId?: number) {
   const path = useSyncExternalStore(subscribe, () => location.pathname);
   const id = marketRoute(path);
-  const defaultMarket = path === "/";
-  const catalogs = useQueries({
-    queries: id || defaultMarket ? [1, 8453].map(blueCatalog) : [],
+  const row = resolveMarket(path, chainId);
+  const prices = useQueries({
+    queries: row
+      ? [row.loanToken, row.collateralToken].map((address) => ({
+          queryKey: ["display-price", row.chainId, address],
+          queryFn: ({ signal }: { signal: AbortSignal }) =>
+            readDisplayPrice(row.chainId, address, signal),
+          retry: false,
+          staleTime: PRICE_CACHE_MS,
+          refetchInterval: PRICE_CACHE_MS,
+        }))
+      : [],
   });
-  const market = catalogs
-    .flatMap((query) => query.data ?? [])
-    .find((row) =>
-      defaultMarket
-        ? row.collateral.symbol.toLowerCase() === "cbbtc" &&
-          row.loan.symbol.toLowerCase() === "usdc"
-        : row.id === id,
-    );
-  if (id === undefined && !defaultMarket) return undefined;
+  if (id === undefined && path !== "/") return undefined;
+  const market = row && {
+    ...row,
+    loan: {
+      ...row.loan,
+      price: { usd: prices[0]?.isError ? null : (prices[0]?.data ?? null) },
+    },
+    collateral: {
+      ...row.collateral,
+      price: { usd: prices[1]?.isError ? null : (prices[1]?.data ?? null) },
+    },
+  };
   return {
     id: market?.id ?? id,
     market,
-    pending: !market && catalogs.some((query) => query.isPending),
-    status: catalogs.some((query) => query.isError)
-      ? "Couldn’t load Blue markets."
-      : defaultMarket
-        ? "cbBTC / USDC market not found on Ethereum or Base."
-        : "Market not found on Ethereum or Base.",
+    status: "Market not configured on the selected network.",
   };
 }

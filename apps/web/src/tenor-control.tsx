@@ -6,10 +6,12 @@ export function TenorControl({
   tenor,
   onChange,
   disabled = false,
+  choices = rollingTenors,
 }: {
   tenor: number;
   onChange: (next: number) => void;
   disabled?: boolean;
+  choices?: number[];
 }) {
   return (
     <div className="ticket-tenor">
@@ -19,7 +21,7 @@ export function TenorControl({
         role="radiogroup"
         aria-labelledby="ticket-tenor-label"
       >
-        {rollingTenors.map((length) => (
+        {choices.map((length) => (
           <label key={length}>
             <input
               type="radio"

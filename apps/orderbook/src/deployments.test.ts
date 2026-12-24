@@ -77,7 +77,8 @@ test("a shared quote book routes reads to the selected deployment", async () => 
         core: market.midnight,
         blueFactory: pin.blueFactory as Hex,
         blue: pin.blue as Hex,
-        template: pin.templateId as Hex,
+        tradingMarketId: pin.demoBlueMarket as Hex,
+        policyHash: pin.demoBlueMarket as Hex,
         market,
         wrapped: market.collateralParams[wrappedIndex].token,
         wrappedIndex,
@@ -95,7 +96,14 @@ test("a shared quote book routes reads to the selected deployment", async () => 
   const base = makeBook("base");
   const ethGet = vi.spyOn(eth, "get").mockResolvedValue(null);
   const baseGet = vi.spyOn(base, "get").mockResolvedValue(null);
-  const basePositions = vi.spyOn(base, "positions").mockResolvedValue([]);
+  const original = globalThis.fetch;
+  const rest = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation((url, options) =>
+      String(url).startsWith("https://api.morpho.org/")
+        ? Promise.resolve(Response.json({ data: [], cursor: null }))
+        : original(url, options),
+    );
   const server = createBookServer(
     new Map([
       ["eth", eth],
@@ -128,8 +136,91 @@ test("a shared quote book routes reads to the selected deployment", async () => 
       `${origin}/positions?deployment=base&wallet=${zeroAddress}`,
     );
     expect(positions.status).toBe(200);
-    expect(await positions.json()).toEqual([]);
-    expect(basePositions).toHaveBeenCalledExactlyOnceWith(zeroAddress);
+    expect(await positions.json()).toMatchObject({
+      source: "morpho",
+      scope: "wallet",
+      positions: [],
+    });
+    expect(rest).toHaveBeenCalledWith(
+      expect.stringContaining(`/users/${zeroAddress}/positions?chain_ids=8453`),
+      expect.anything(),
+    );
+  } finally {
+    rest.mockRestore();
+    server.close();
+    await once(server, "close");
+  }
+});
+
+test("hosted deployment filter and book lookup never substitute another chain's product", async () => {
+  const books = new Map<string, Book>();
+  const chains = (["ethereum", "base"] as const).map((network) => {
+    const { chainId } = networks[network];
+    const book = new Book(
+      wrongChain,
+      {
+        network,
+        chainId,
+        product: zeroAddress,
+        market: parseMarket(networks[network].market),
+        policyHash: networks[network].demoBlueMarket,
+        tradingMarketId: networks[network].demoBlueMarket,
+        tenors: [86400],
+      } as unknown as Book["deployment"],
+      new QuoteStore("unused-" + network),
+      0n,
+    );
+    vi.spyOn(book, "snapshot").mockResolvedValue({
+      timestamp: 1n,
+      blockNumber: 1n,
+      stale: false,
+    });
+    vi.spyOn(book, "get").mockResolvedValue(null);
+    books.set(network, book);
+    return { network, chainId, blueMarketId: "0x" + "a".repeat(64) };
+  });
+  const server = createBookServer(books, undefined, undefined, {
+    origin: "https://web.example",
+    chains,
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const bound = server.address();
+    if (!bound || typeof bound === "string") throw Error("missing port");
+    const url = `http://127.0.0.1:${bound.port}`;
+    const path = url + "/quotes/0x" + "1".repeat(64);
+    expect(
+      await (await fetch(url + "/deployments?chainId=1")).json(),
+    ).toMatchObject([{ id: "ethereum", chainId: 1 }]);
+    expect((await fetch(path + "?chainId=1&deployment=base")).status).toBe(400);
+    expect((await fetch(path + "?chainId=8453")).status).toBe(404);
+    expect(books.get("base")?.get).toHaveBeenCalledOnce();
+    expect(books.get("ethereum")?.get).not.toHaveBeenCalled();
+    const base = books.get("base");
+    if (!base) throw new Error("missing base book");
+    const secondId = ("0x" + "2".repeat(64)) as Hex;
+    const second = new Book(
+      base.client,
+      { ...base.deployment, tradingMarketId: secondId },
+      new QuoteStore("unused-second"),
+      0n,
+    );
+    const readSecond = vi.spyOn(second, "get").mockResolvedValue(null);
+    books.set("second", second);
+    const selected = path + "?chainId=8453&tradingMarketId=" + secondId;
+    expect((await fetch(path + "?chainId=8453")).status).toBe(400);
+    expect((await fetch(selected + "&deployment=base")).status).toBe(400);
+    expect(readSecond).not.toHaveBeenCalled();
+    expect((await fetch(selected)).status).toBe(404);
+    expect(readSecond).toHaveBeenCalledOnce();
+    expect(base.get).toHaveBeenCalledOnce();
+    books.delete("second");
+    expect((await fetch(selected)).status).toBe(404);
+    expect(base.get).toHaveBeenCalledOnce();
+    books.delete("base");
+    expect((await fetch(path + "?chainId=8453")).status).toBe(404);
+    expect((await fetch(path)).status).toBe(400);
+    expect(books.get("ethereum")?.get).not.toHaveBeenCalled();
   } finally {
     server.close();
     await once(server, "close");

@@ -7,20 +7,29 @@ export type PositionAsset = {
   address: string;
   decimals: number;
 };
-export function positionAssets(rows: { profile: Deployment }[]) {
+export function positionAssets(
+  rows: { profile: Deployment }[],
+  blueProfiles: Pick<
+    Deployment,
+    "canonicalChainId" | "loanToken" | "loanDecimals"
+  >[] = [],
+) {
   const assets = new Map<string, PositionAsset>();
-  for (const { profile } of rows)
-    for (const [address, decimals] of [
-      [profile.loanToken, profile.loanDecimals],
-      [profile.wrappedCollateral, profile.collateralDecimals],
-    ] as const) {
-      const selector = `${profile.canonicalChainId}:${address.toLowerCase()}`;
-      assets.set(selector, {
-        selector,
-        address: address.toLowerCase(),
-        decimals,
-      });
-    }
+  const add = (chainId: number, token: string, decimals: number) => {
+    const address = token.toLowerCase();
+    const selector = `${chainId}:${address}`;
+    assets.set(selector, { selector, address, decimals });
+  };
+  for (const { profile } of rows) {
+    add(profile.canonicalChainId, profile.loanToken, profile.loanDecimals);
+    add(
+      profile.canonicalChainId,
+      profile.wrappedCollateral,
+      profile.collateralDecimals,
+    );
+  }
+  for (const profile of blueProfiles)
+    add(profile.canonicalChainId, profile.loanToken, profile.loanDecimals);
   return [...assets.values()].sort((a, b) =>
     a.selector.localeCompare(b.selector),
   );

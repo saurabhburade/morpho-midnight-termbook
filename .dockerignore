@@ -1,0 +1,15 @@
+**
+!package.json
+!pnpm-workspace.yaml
+!pnpm-lock.yaml
+!apps/deployment-config.ts
+!apps/orderbook/package.json
+!apps/orderbook/src/*.ts
+!packages/sdk/package.json
+!packages/sdk/src/*.ts
+!fixtures/base.json
+!fixtures/ethereum.json
+**/*.test.ts
+**/.env*
+
+!packages/sdk/chains.json

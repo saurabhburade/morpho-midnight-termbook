@@ -60,6 +60,8 @@ export interface LineChartPlotProps {
   strokeWidth?: number;
   /** Draw horizontal grid lines at the value ticks. Default: true */
   showGrid?: boolean;
+  /** Maximum number of regular labels on the category axis. */
+  maxCategoryLabels?: number;
   /** Show the inspected category in a pill beneath the crosshair. */
   showActiveLabel?: boolean;
   /** Fade lines and fills out toward the left and right edges of the plot. */
@@ -78,6 +80,7 @@ export function LineChartPlot({
   height: plotHeight = 288,
   strokeWidth = 2,
   showGrid = true,
+  maxCategoryLabels = Infinity,
   showActiveLabel = true,
   fadeEdges = true,
   rightPadding = PAD.right,
@@ -200,7 +203,10 @@ export function LineChartPlot({
           const value = row.values[active];
           return value === null ? [] : [{ row, value }];
         });
-  const stride = labelStride(n, plotWidth, 64);
+  const stride = Math.max(
+    labelStride(n, plotWidth, 64),
+    Math.ceil(n / Math.max(1, Math.floor(maxCategoryLabels))),
+  );
   const baselinePoint = points.get(BASELINE);
   // Inspection marks glide between samples for a mouse or keys, but under a
   // finger any glide reads as lag, so they track the touch directly.

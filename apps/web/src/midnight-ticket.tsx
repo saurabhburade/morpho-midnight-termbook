@@ -12,12 +12,8 @@ import { MIN_BORROW_HEALTH_FACTOR, maxBorrowBps } from "./borrow-health";
 import { amount, display, rollingMaturity, DAY, type Side } from "./market";
 import type { BlueMarket, MidnightTerm } from "./market-catalog";
 import { marketBorrowEstimate, quoteEstimate } from "./quote-estimate";
-import {
-  fixedApr,
-  rollingUnits,
-  previewPrice,
-  rateLabel,
-} from "./midnight-order";
+import { rateLabel } from "./book-depth";
+import { fixedApr, rollingUnits, previewPrice } from "./midnight-order";
 
 export type Draft = { side: Side; value: string; type: "market" | "limit" };
 export function MidnightTicket({

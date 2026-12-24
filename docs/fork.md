@@ -8,20 +8,20 @@ The committed ABI and selected Solidity files come from Sourcify match **5597736
 
 ## Local execution
 
-`pnpm test:fork` runs Foundry against pinned Ethereum state with runtime chain ID 1. `pnpm demo:fork` forks the same block with Anvil signing chain ID 31337. An existing development fork can be provided through `FORK_LOCAL_RPC_URL` if it is pristine and matches the pin and chain ID. Both commands require `ETHEREUM_ARCHIVE_RPC_URL` and fail if the preflight fails. The demo funds its local actors through impersonated USDC transfers and WETH deposits. All prices in the main replay come from the real forked oracles. Only isolated liquidation and fault-injection tests override oracle return values.
+`pnpm test:fork` runs Foundry against pinned Ethereum state with runtime chain ID 1. `pnpm demo:fork` forks the same block with Anvil signing chain ID 31337. An existing development fork can be provided through `FORK_LOCAL_RPC_URL` if it is pristine and matches the pin and chain ID. Both commands try the Ethereum archive URLs in [the SDK chain configuration](../packages/sdk/chains.json) in order, starting with `ETHEREUM_ARCHIVE_RPC_URL` by default. Base tests use the Base list. The first provider to pass every pinned check supplies the fork for the entire run. If no provider passes, the command stops before starting the fork. Restart the command to reselect after an outage. The demo funds its local actors through impersonated USDC transfers and WETH deposits. All prices in the main replay come from the real forked oracles. Only isolated liquidation and fault-injection tests override oracle return values.
 
 The CLI requires loopback HTTP, an Anvil identity and a non-Ethereum signing chain ID before broadcasting. Use disposable local keys with it. The bundled demo keys and signatures are for chain ID 31337 and the local deployment. CI runs the secret-free checks automatically. The manually dispatched **Pinned Ethereum fork** workflow requires the archive RPC secret and publishes the full replay and gas outputs.
 
 ## CLI and API
 
-Set `PRODUCT_ADDRESS` to the address on your local fork, `PRODUCT_FROM_BLOCK` to its deployment block, and `PRIVATE_KEY` to the local actor for write or sign commands. Start the book with `pnpm book`.
+Set `PRODUCT_ADDRESS` to the address on your local fork, `PRODUCT_FROM_BLOCK` to its deployment block, and `PRIVATE_KEY` to the local actor for write or sign commands. Start the book with `pnpm book`. If a network lists multiple IDs, add `--trading-market "$BLUE_ID"` to select one. The optional `--blue-market` flag selects a funding source. Native position commands use the actual maturity ID in `--market`. Product collateral always has index zero.
 
 ```sh
 pnpm cli authorize
 pnpm cli approve --token usdc --spender core --amount 100000000000
 pnpm cli sign lend --tenor 90 --cap 100000 --expires-in 21600 --tick 4300 --publish
 pnpm cli sign borrow --tenor 90 --cap 7000 --expires-in 21600 --tick 4304 \
-  --weth-per-unit-wad 1000000000000000000000000000 --max-weth 10000000000000000000 --publish
+  --collateral-per-unit-wad 1000000000000000000000000000 --max-collateral 10000000000000000000 --publish
 pnpm cli book --tenor 90
 pnpm --silent cli book --json
 pnpm cli quote --id "$QUOTE_ID"
@@ -30,18 +30,18 @@ pnpm cli cancel --id "$QUOTE_ID"
 pnpm cli position --market "$MARKET_ID" --user "$USER_ADDRESS"
 pnpm cli repay --market "$MARKET_ID" --units "$UNITS"
 pnpm cli redeem --market "$MARKET_ID" --units "$UNITS"
-pnpm cli withdraw-collateral --market "$MARKET_ID" --index 1 --amount "$WETH_WEI"
+pnpm cli withdraw-collateral --market "$MARKET_ID" --index 0 --amount "$WETH_WEI"
 pnpm cli liquidate --market "$MARKET_ID" --user "$BORROWER" --units "$UNITS" --post
 pnpm cli liquidate --market "$MARKET_ID" --user "$BORROWER" --units "$UNITS" --post --submit
 ```
 
 For borrow asks omit `--collateral` and use the lender’s maximum USDC spend as `--limit`. Enter `--cap` in display USDC. Transaction units, asset bounds, token approvals and collateral are raw integer values. Use `--out` on `sign` to save a quote and `publish --file` to submit it later. Cancel an old quote before replacing it if its budget should close.
 
-The HTTP API provides `POST /quotes`, `GET /quotes/:digest`, and `GET /book?tenor=<seconds>&template=<bytes32>`. Big integers use decimal strings. The filesystem store installs each digest atomically and survives restart. The service obtains current quote status and indexes the product’s fill events from the deployment block on read. Book snapshots include block number, timestamp and stale status. They are for discovery and may age before a submitted transaction is included.
+The HTTP API provides `POST /quotes`, `GET /quotes/:digest`, and `GET /book?tenor=<seconds>&tradingMarketId=<bytes32>`. Big integers use decimal strings. The filesystem store installs each digest atomically and survives restart. The service obtains current quote status and indexes the product’s fill events from the deployment block on read. Book snapshots include block number, timestamp and stale status. They are for discovery and may age before a submitted transaction is included.
 
 ## Blue-funded lend bids
 
-Choose an existing Morpho Blue market on the selected chain with the same loan token as the Midnight template. The Ethereum fixture lists the USDC market used by the demo as `demoBlueMarket`. Use the same maker wallet for supply, signing, cancellation and withdrawal.
+Choose an existing Morpho Blue market on the selected chain with the same loan token as the trading market. The Ethereum fixture lists the USDC market used by the demo as `demoBlueMarket`. Use the same maker wallet for supply, signing, cancellation and withdrawal.
 
 ```sh
 pnpm cli authorize

@@ -15,6 +15,7 @@ import { formatUnits, type Address, type Hex } from "viem";
 import { MotionButton as Button } from "@/components/ui/motion-button";
 import { InlineNotice } from "@/components/inline-notice";
 import { Card, CardHeader } from "@/components/ui/card";
+import { RadioCards } from "@/components/radio-cards";
 import { ConfirmationDialog } from "@/components/confirmation-dialog";
 import { MorphingText } from "@/components/morphing-text";
 import { Input } from "@/components/ui/input";
@@ -72,14 +73,14 @@ function createQuoteForm(
   return {
     salt: uid(),
     buy: true,
-    cap: "10,000",
+    cap: "",
     apr: "5.25",
     tenor,
     hours: 24,
     funding: "blue",
     blueMarket: "",
     collateralPerUnitWad: 0n,
-    maxWeth: "",
+    maxCollateral: "",
     lockCollateral: false,
     ...initial,
   };
@@ -113,6 +114,7 @@ export function QuoteDialog({
   onClose: () => void;
   onPublish: (quote: QuoteInput) => void;
 }) {
+  const [escrow, setEscrow] = useState(false);
   const [draft, setDraft] = useState(() => ({
     initial,
     tenor,
@@ -120,6 +122,7 @@ export function QuoteDialog({
   }));
   // Reset the form for a new ticket without remounting the dialog shell.
   if (draft.initial !== initial || draft.tenor !== tenor) {
+    setEscrow(false);
     setDraft({
       initial,
       tenor,
@@ -139,7 +142,7 @@ export function QuoteDialog({
           tenor,
           deployment,
           book,
-          draft.form.maxWeth,
+          draft.form.maxCollateral,
         ),
       };
   const funding = useLendSource({
@@ -166,7 +169,7 @@ export function QuoteDialog({
       ? null
       : borrowHealthFactor(
           estimate.total,
-          amount(form.maxWeth, deployment.collateralDecimals),
+          amount(form.maxCollateral, deployment.collateralDecimals),
           book,
         );
   const formRef = useRef<HTMLFormElement>(null);
@@ -179,13 +182,13 @@ export function QuoteDialog({
     (health !== null &&
       health >= MIN_BORROW_HEALTH_FACTOR &&
       form.collateralPerUnitWad > 0n &&
-      amount(form.maxWeth, deployment.collateralDecimals) > 0n);
+      amount(form.maxCollateral, deployment.collateralDecimals) > 0n);
   const borrowFunding = useBorrowFunding(deployment, account, !form.buy);
   const collateralFundingWarning =
     !form.buy && account
       ? !borrowFunding.data || borrowFunding.error
         ? "Collateral funding unavailable. Wait for balances or refresh."
-        : amount(form.maxWeth, deployment.collateralDecimals) >
+        : amount(form.maxCollateral, deployment.collateralDecimals) >
             BigInt(borrowFunding.data.availableToQuote)
           ? `Insufficient unreserved ${deployment.collateralSymbol} collateral for this borrow quote.`
           : null
@@ -210,6 +213,7 @@ export function QuoteDialog({
         ...form,
         tenor: term,
         funding: blue ? "blue" : "wallet",
+        lockCollateral: !form.buy && escrow,
         salt: blue ? (funding.salt ?? form.salt) : form.salt,
       });
   };
@@ -227,7 +231,7 @@ export function QuoteDialog({
       onClose={onClose}
       status={
         state.phase === "review" ? undefined : (
-          <TransactionStatus state={state} />
+          <TransactionStatus state={state} chainId={deployment.chainId} />
         )
       }
     >
@@ -250,8 +254,8 @@ export function QuoteDialog({
               <dd>
                 {form.buy
                   ? `${deployment.loanSymbol} / ${deployment.collateralSymbol}`
-                  : form.maxWeth
-                    ? `${form.maxWeth} ${deployment.collateralSymbol}`
+                  : form.maxCollateral
+                    ? `${form.maxCollateral} ${deployment.collateralSymbol}`
                     : "0.00"}
               </dd>
             </div>
@@ -304,6 +308,29 @@ export function QuoteDialog({
             />
           </div>
         )}
+        {deployment.chainId === 8453 &&
+          state.phase === "review" &&
+          !form.buy && (
+            <>
+              <div className="px-6 pb-3">
+                <RadioCards
+                  label="Collateral Lock"
+                  options={[
+                    { value: "lock", label: "Lock collateral" },
+                    { value: "pull", label: "Pull via approval" },
+                  ]}
+                  value={escrow ? "lock" : "pull"}
+                  disabled={!!busy}
+                  onChange={(value) => setEscrow(value === "lock")}
+                />
+              </div>
+              <InlineNotice>
+                {escrow
+                  ? "Collateral is locked before you sign. Cancel a published quote in My quotes to recover unused collateral. If publication fails, the collateral stays in escrow."
+                  : "Collateral stays in your wallet until a fill. TermProduct pulls the required collateral using your token approval."}
+              </InlineNotice>
+            </>
+          )}
         {collateralFundingWarning && state.phase === "review" && (
           <InlineNotice>{collateralFundingWarning}</InlineNotice>
         )}
@@ -326,13 +353,17 @@ export function QuoteDialog({
             minimum health factor of {MIN_BORROW_HEALTH_FACTOR} are required.
           </InlineNotice>
         ) : null}
-        {(anvilEnabled || form.buy) && state.phase === "review" ? (
+        {(anvilEnabled || form.buy || deployment.chainId === 8453) &&
+        state.phase === "review" ? (
           <InlineNotice>
             {blue
               ? "This quote uses unreserved funds from your Blue deposit. "
               : form.buy
                 ? "Your wallet funds will be deposited into the selected Blue market and earn variable interest until filled. Deposit rounding may make the order amount slightly smaller. Confirm the deposit, then sign the quote. If signing or publishing fails, the confirmed deposit stays in Blue; retry this order to reuse it. Cancelling or expiry leaves unused funds in Blue until you withdraw them. "
                 : null}
+            {deployment.chainId === 8453
+              ? "Your signature allows anyone to fill the quote on Base while valid. Midnight authorization persists after cancellation. "
+              : null}
             {anvilEnabled
               ? "Compatible orders can fill immediately. The remainder stays open until filled, cancelled or expired."
               : null}

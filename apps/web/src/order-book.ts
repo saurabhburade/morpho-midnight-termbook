@@ -1,5 +1,6 @@
 import { formatUnits } from "viem";
 import { settle } from "../../../packages/sdk/src/math.ts";
+import { groupDepth } from "./book-depth";
 import { DAY, type QuoteRow } from "./market";
 
 export function quoteApr(row: QuoteRow): number | null {
@@ -9,20 +10,17 @@ export function quoteApr(row: QuoteRow): number | null {
   return Number.isFinite(rate) ? rate : null;
 }
 
-// Within a tenor, lower debt prices mean higher APRs. Sort before limiting
-// and accumulating so depth follows the displayed APR order on both sides.
+// Within a tenor, lower debt prices mean higher APRs. Sort before grouping
+// so depth follows the displayed APR order on both sides.
 // Size is the maker's available USDC principal;
 // debt units include interest due at maturity and are not the quote size.
-export function bookLevels(rows: QuoteRow[], depth = rows.length) {
-  const visible = rows
-    .toSorted((a, b) => {
-      const aPrice = BigInt(a.unitPrice);
-      const bPrice = BigInt(b.unitPrice);
-      return aPrice < bPrice ? -1 : aPrice > bPrice ? 1 : 0;
-    })
-    .slice(0, depth);
-  let total = 0n;
-  return visible.map((row) => {
+export function bookLevels(rows: QuoteRow[]) {
+  const sorted = rows.toSorted((a, b) => {
+    const aPrice = BigInt(a.unitPrice);
+    const bPrice = BigInt(b.unitPrice);
+    return aPrice < bPrice ? -1 : aPrice > bPrice ? 1 : 0;
+  });
+  const quotes = sorted.map((row) => {
     const amounts = settle(
       row.buy,
       row.tick,
@@ -30,7 +28,7 @@ export function bookLevels(rows: QuoteRow[], depth = rows.length) {
       BigInt(row.estimatedUnits),
     );
     const size = row.buy ? amounts.buyerAssets : amounts.sellerAssets;
-    total += size;
-    return { row, size, total, apr: quoteApr(row) };
+    return { row, size, apr: quoteApr(row) };
   });
+  return groupDepth(quotes);
 }

@@ -53,7 +53,10 @@ export function deltas(
     ...(deployment.loanSymbol === "USDC"
       ? { usdc: assets[deployment.market.loanToken] }
       : {}),
-    weth: assets[deployment.wrapped],
+    collateral: assets[deployment.wrapped],
+    ...(deployment.collateralSymbol === "WETH"
+      ? { weth: assets[deployment.wrapped] }
+      : {}),
   });
   return after.map((row, i) => {
     const prior = before[i].assets;

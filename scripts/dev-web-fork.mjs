@@ -1,3 +1,8 @@
+import {
+  forkUpstream,
+  readChainFile,
+  resolveChains,
+} from "../packages/sdk/src/chain-config.ts";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -29,7 +34,6 @@ import {
   json,
   productAbi,
   readDeployment,
-  verifyUpstream,
 } from "../packages/sdk/src/index.ts";
 
 const network = process.env.FORK_NETWORK ?? "ethereum";
@@ -38,15 +42,10 @@ if (!["ethereum", "base"].includes(network))
 const fixture = networks[network];
 const {
   core: CORE,
-  templateId: TEMPLATE,
   wrappedCollateral: WETH,
   market: { loanToken: USDC },
 } = fixture;
-const upstream = process.env[`${network.toUpperCase()}_ARCHIVE_RPC_URL`];
-if (!upstream)
-  throw new Error(
-    `Set ${network.toUpperCase()}_ARCHIVE_RPC_URL for the pinned fork.`,
-  );
+const { url: upstream } = await forkUpstream(network);
 const webPort = Number(process.env.WEB_PORT ?? 5173);
 if (!Number.isInteger(webPort) || webPort < 1024 || webPort > 65535)
   throw new Error("Invalid WEB_PORT");
@@ -115,7 +114,7 @@ async function body(request) {
 
 try {
   await freePort(webPort);
-  await verifyUpstream(upstream, network);
+
   const build = launch(
     "forge",
     ["build", "--root", "contracts", "--skip", "test"],
@@ -234,24 +233,33 @@ try {
       chain: null,
       abi: productAbi,
       bytecode: artifact.bytecode.object,
-      args: [CORE, TEMPLATE, WETH, fixture.tenors, fixture.blueFactory],
+      args: [CORE, fixture.tenors, fixture.blueFactory],
     }),
   );
   if (!deployed.contractAddress)
     throw new Error("Anvil deployment did not return a contract address");
   const product = getAddress(deployed.contractAddress);
   const deployment = await readDeployment(client, {
+    tradingMarketId: fixture.demoBlueMarket,
     chainId,
     product,
     network,
   });
+  const ids =
+    resolveChains(await readChainFile(), process.env, true).find(
+      (row) => row.network === network,
+    )?.blueMarketIds ?? [];
   const book = new Book(
     client,
     deployment,
     new QuoteStore(dir),
     deployed.blockNumber,
   );
-  if (network === "ethereum" && process.env.FORK_SEED_HISTORY !== "0") {
+  if (
+    ids.includes(deployment.tradingMarketId) &&
+    network === "ethereum" &&
+    process.env.FORK_SEED_HISTORY !== "0"
+  ) {
     console.log(
       "Creating signed quotes and executing timestamped fills on Anvil…",
     );
@@ -286,7 +294,11 @@ try {
     await test.mine({ blocks: 1 });
   }
   await test.setIntervalMining({ interval: 1 });
-  const books = new Map([[`anvil-${network}`, book]]);
+  const books = new Map(
+    ids.includes(deployment.tradingMarketId)
+      ? [[`anvil-${network}`, book]]
+      : [],
+  );
   const bookServer = createBookServer(
     books,
     async (selected, bid, ask, units) => {
@@ -324,19 +336,28 @@ try {
       (x) => x.toLowerCase(),
     ),
   );
-  const resolve = forkResolver({
-    books,
-    client,
-    pin: fixture,
-    network,
-    chainId,
-    deployer: wallet(maker),
-    confirm,
-    bytecode: artifact.bytecode.object,
-    dir,
-    targets,
-    products,
-  });
+  for (const tradingMarketId of ids) {
+    if (tradingMarketId === deployment.tradingMarketId) continue;
+    const selected = await readDeployment(client, {
+      chainId,
+      product,
+      network,
+      tradingMarketId,
+    });
+    const id = "anvil-" + network + "-" + tradingMarketId;
+    books.set(
+      id,
+      new Book(
+        client,
+        selected,
+        new QuoteStore(join(dir, id)),
+        deployed.blockNumber,
+      ),
+    );
+    targets.add(selected.market.loanToken.toLowerCase());
+    targets.add(selected.wrapped.toLowerCase());
+  }
+  const resolve = forkResolver({ books, pin: fixture });
   const faucets = new Map();
   gateway = createServer(async (request, response) => {
     const path = request.url?.split("?")[0];
@@ -371,12 +392,15 @@ try {
         const d = books.get(payload.deployment)?.deployment;
         if (!testers.includes(account) || !d)
           throw new Error("Select an Anvil wallet and market.");
-        const key = account + d.product;
+        const key = account + d.product + d.tradingMarketId;
         if (!faucets.has(key))
           faucets.set(
             key,
             (async () => {
-              if (network === "ethereum" && d.product === product)
+              if (
+                network === "ethereum" &&
+                d.tradingMarketId === fixture.demoBlueMarket
+              )
                 return fund(account, 25_000n * dollar, 20n * ether);
               await fundToken(
                 client,

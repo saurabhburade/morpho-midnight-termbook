@@ -1,6 +1,9 @@
+import { useLivePositions, liveHoldings } from "./live-positions";
+import { liveChain } from "./market";
 import { walletQuotes } from "./wallet-quotes";
 import { getHealthFactorColor } from "./borrow-health";
 import { PositionsTable, QuotesTable } from "./account-tables";
+import { readPortfolioBlueSupply } from "./portfolio-blue";
 import {
   Tooltip,
   TooltipContent,
@@ -41,7 +44,8 @@ import { portfolioUsd, usdLabel } from "./portfolio";
 import { useEffect, useId, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import { Check, Copy, ExternalLink, Info, RefreshCw } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
+import { skipToken, useQuery } from "@tanstack/react-query";
+import { usePublicClient } from "wagmi";
 import type { Address } from "viem";
 import {
   Tabs,
@@ -52,7 +56,13 @@ import {
 import { MotionButton as Button } from "@/components/ui/motion-button";
 import { InlineNotice } from "@/components/inline-notice";
 
-import { type Book, type Deployment, type QuoteRow, request } from "./market";
+import {
+  type Book,
+  type Deployment,
+  type QuoteAction,
+  type QuoteRow,
+  request,
+} from "./market";
 import type { Holding, PositionAction } from "./account-view";
 import {
   portfolioPositions,
@@ -65,6 +75,7 @@ import {
 export function PortfolioView({
   deployment,
   account,
+  registryLoading = false,
   refreshKey,
   busy,
   onRefresh,
@@ -72,8 +83,9 @@ export function PortfolioView({
   onQuoteAction,
   onPositionAction,
 }: {
-  deployment: Deployment;
+  deployment: Pick<Deployment, "chainId">;
   account: Address | null;
+  registryLoading?: boolean;
   refreshKey: number;
   busy: string;
   onRefresh: () => void;
@@ -81,7 +93,7 @@ export function PortfolioView({
   onQuoteAction: (
     profile: Deployment,
     row: QuoteRow,
-    operation: "cancel" | "withdraw-blue",
+    operation: QuoteAction,
   ) => void;
   onPositionAction: (
     profile: Deployment,
@@ -89,14 +101,41 @@ export function PortfolioView({
     operation: PositionAction,
   ) => void;
 }) {
+  const live = liveChain(deployment.chainId);
+  const native = useLivePositions(
+    deployment.chainId,
+    registryLoading ? null : account,
+    refreshKey,
+  );
+  const client = usePublicClient({ chainId: deployment.chainId });
+  const blue = useQuery({
+    queryKey: [
+      "portfolio-blue-supply",
+      deployment.chainId,
+      account,
+      refreshKey,
+    ],
+    queryFn:
+      account && !registryLoading
+        ? ({ signal }) =>
+            readPortfolioBlueSupply(deployment.chainId, account, client, signal)
+        : skipToken,
+    refetchInterval: 30_000,
+    retry: false,
+  });
+  const bluePositions = blue.data?.positions ?? [];
+  const blueLoading = !!account && blue.isPending && blue.isFetching;
+  const blueUnavailable = blue.isError || blue.data?.unavailable;
   const [tab, setTab] = useState("positions");
   const [loanFilter, setLoanFilter] = useState<string[]>([]);
   const [collateralFilter, setCollateralFilter] = useState<string[]>([]);
   const [quoteSort, setQuoteSort] = useState<QuoteSort>("created");
-  const [positionSort, setPositionSort] = useState<PositionSort>("maturity");
+  const [positionSort, setPositionSort] = useState<PositionSort>(
+    live ? "opened" : "maturity",
+  );
   const portfolio = useQuery({
     queryKey: ["portfolio", deployment.chainId, account, refreshKey],
-    enabled: !!account,
+    enabled: !!account && !registryLoading,
     queryFn: async ({ signal }) => {
       const wallet = account;
       if (!wallet) return [];
@@ -111,10 +150,12 @@ export function PortfolioView({
             > &
               Record<"debt" | "credit" | "collateral" | "redeemable", string>;
             const [rows, books] = await Promise.all([
-              request<WireHolding[]>(
-                `/positions?deployment=${encodeURIComponent(profile.id)}&wallet=${account}`,
-                { signal },
-              ),
+              live
+                ? Promise.resolve([] as WireHolding[])
+                : request<WireHolding[]>(
+                    `/positions?deployment=${encodeURIComponent(profile.id)}&wallet=${account}`,
+                    { signal },
+                  ),
               Promise.all(
                 profile.tenors.map((tenor) =>
                   request<Book>(
@@ -146,16 +187,27 @@ export function PortfolioView({
     refetchInterval: 30_000,
     retry: false,
   });
-  const groups = portfolio.data ?? [];
-  const positionsLoading = !!account && portfolio.isFetching;
-  const initialLoading = !!account && portfolio.isPending;
+  const groups = (portfolio.data ?? []).map((g) =>
+    live ? { ...g, positions: liveHoldings(g.profile, native.data) } : g,
+  );
+  const positionsLoading =
+    !!account &&
+    (portfolio.isFetching || blue.isFetching || (live && native.isFetching));
+  const initialLoading =
+    !!account && (portfolio.isPending || (live && native.isPending));
   const filters = { loan: loanFilter, collateral: collateralFilter };
   const positionRows = portfolioPositions(groups, positionSort).filter((row) =>
     matchesAssets(row.profile, filters),
   );
+  const blueRows = bluePositions.filter(({ profile }) =>
+    matchesAssets(profile, filters),
+  );
   const quoteRows = portfolioQuotes(groups, filters, quoteSort);
   const allPositionRows = portfolioPositions(groups);
-  const assets = positionAssets(allPositionRows);
+  const assets = positionAssets(
+    allPositionRows,
+    bluePositions.map(({ profile }) => profile),
+  );
   const pricing = useQuery({
     queryKey: ["position-usd-prices", assets.map((a) => a.selector).join(",")],
     enabled: assets.length > 0,
@@ -168,13 +220,19 @@ export function PortfolioView({
     !pricing.isError && Date.now() - pricing.dataUpdatedAt <= PRICE_CACHE_MS
       ? (pricing.data ?? new Map())
       : new Map();
-  const dollars = portfolioUsd(allPositionRows, prices);
+  const dollars = portfolioUsd(allPositionRows, prices, bluePositions);
   const valuationLoading =
     initialLoading ||
     (!!account && assets.length > 0 && pricing.isPending && pricing.isFetching);
   const health = cumulativeHealth(groups, prices);
   const counts = openQuoteCounts(groups);
-  const ready = !!account && !portfolio.isPending && !portfolio.isError;
+  const ready =
+    !!account &&
+    (!live || !native.isError) &&
+    !portfolio.isPending &&
+    !portfolio.isError;
+  const totalLabel = (value: number | null) =>
+    ready && value !== null ? usdLabel(value) : "0.00";
   const healthExplanation =
     "Informational aggregate: total oracle-derived borrowing capacity in USD divided by total debt in USD. Each market liquidates independently; collateral cannot offset debt in another market.";
   const [healthTipOpen, setHealthTipOpen] = useState(false);
@@ -317,7 +375,9 @@ export function PortfolioView({
             <Button
               variant="outline"
               size="sm"
-              disabled={!account || !!busy || positionsLoading}
+              disabled={
+                registryLoading || !account || !!busy || positionsLoading
+              }
               onClick={onRefresh}
             >
               <RefreshCw
@@ -350,42 +410,44 @@ export function PortfolioView({
                 ))}
               </TabsList>
             </div>
-            {initialLoading && (
+            {(registryLoading || initialLoading) && (
               <span className="sr-only" role="status">
                 Loading portfolio…
               </span>
             )}
             <dl
               className="portfolio-summary"
-              aria-busy={initialLoading || valuationLoading}
+              aria-busy={registryLoading || initialLoading || valuationLoading}
             >
               <div>
                 <dt>Total lent</dt>
                 <dd>
-                  {valuationLoading ? (
+                  {registryLoading || valuationLoading || blueLoading ? (
                     <Skeleton className="h-7 w-28" aria-hidden="true" />
+                  ) : blueUnavailable ? (
+                    usdLabel(null)
                   ) : (
-                    usdLabel(ready ? dollars.lent : null)
+                    totalLabel(dollars.lent)
                   )}
                 </dd>
               </div>
               <div>
                 <dt>Total borrowed</dt>
                 <dd>
-                  {valuationLoading ? (
+                  {registryLoading || valuationLoading ? (
                     <Skeleton className="h-7 w-28" aria-hidden="true" />
                   ) : (
-                    usdLabel(ready ? dollars.debt : null)
+                    totalLabel(dollars.debt)
                   )}
                 </dd>
               </div>
               <div>
                 <dt>Total collateral</dt>
                 <dd>
-                  {valuationLoading ? (
+                  {registryLoading || valuationLoading ? (
                     <Skeleton className="h-7 w-28" aria-hidden="true" />
                   ) : (
-                    usdLabel(ready ? dollars.collateral : null)
+                    totalLabel(dollars.collateral)
                   )}
                 </dd>
               </div>
@@ -414,7 +476,7 @@ export function PortfolioView({
                   </span>
                 </dt>
                 <dd className={getHealthFactorColor(ready ? health : null)}>
-                  {valuationLoading ? (
+                  {registryLoading || valuationLoading ? (
                     <Skeleton className="h-7 w-16" aria-hidden="true" />
                   ) : ready && health !== null ? (
                     health.toFixed(2)
@@ -426,7 +488,7 @@ export function PortfolioView({
               <div>
                 <dt>Open quotes</dt>
                 <dd>
-                  {initialLoading ? (
+                  {registryLoading || initialLoading ? (
                     <Skeleton className="h-7 w-12" aria-hidden="true" />
                   ) : ready ? (
                     counts.total
@@ -435,7 +497,7 @@ export function PortfolioView({
                   )}
                 </dd>
                 <dd className="portfolio-summary-detail">
-                  {initialLoading ? (
+                  {registryLoading || initialLoading ? (
                     <Skeleton className="h-3 w-28" aria-hidden="true" />
                   ) : ready ? (
                     `${counts.lend} Lending · ${counts.borrow} Borrowing`
@@ -448,20 +510,21 @@ export function PortfolioView({
             <div className="portfolio-asset-filters">
               <AssetFilter
                 label="Loan asset"
-                options={portfolioAssetOptions(groups, "loan")}
+                options={portfolioAssetOptions(groups, "loan", bluePositions)}
                 selected={loanFilter}
                 onChange={setLoanFilter}
               />
               <AssetFilter
                 label="Collateral asset"
-                options={portfolioAssetOptions(groups, "collateral")}
+                options={portfolioAssetOptions(
+                  groups,
+                  "collateral",
+                  bluePositions,
+                )}
                 selected={collateralFilter}
                 onChange={setCollateralFilter}
               />
               <div className="portfolio-sort">
-                <span>
-                  {tab === "positions" ? "Sort positions" : "Sort quotes"}
-                </span>
                 {tab === "positions" ? (
                   <Select
                     items={[
@@ -535,15 +598,34 @@ export function PortfolioView({
               </InlineNotice>
             )}
             <TabsContent value="positions">
+              {account && blueUnavailable && (
+                <InlineNotice tone="error">
+                  Some Morpho Blue balances or rates are unavailable. Refresh to
+                  retry.
+                </InlineNotice>
+              )}
+              {account && live && native.isError && (
+                <InlineNotice tone="error">
+                  Wallet positions unavailable. Refresh to retry.
+                </InlineNotice>
+              )}
+              {account && native.data?.scope === "product" && (
+                <InlineNotice>
+                  Morpho unavailable. Only product markets discovered by Envio
+                  are shown.
+                </InlineNotice>
+              )}
               {portfolio.isError && !portfolio.data ? (
                 <InlineNotice tone="error">
                   Could not load your portfolio. Refresh to try again.
                 </InlineNotice>
-              ) : initialLoading ? (
-                <PortfolioTableSkeleton view="positions" />
+              ) : initialLoading || blueLoading ? (
+                <PortfolioTableSkeleton view="positions" showPositionRate />
               ) : !account ? (
-                <Button onClick={onConnect}>Connect wallet</Button>
-              ) : (
+                <div className="account-quotes-empty">
+                  <Button onClick={onConnect}>Connect wallet</Button>
+                </div>
+              ) : bluePositions.length > 0 || !native.isError ? (
                 <Card className="portfolio-table-card gap-0 py-0">
                   <CardHeader className="sr-only">
                     <CardTitle>Positions</CardTitle>
@@ -553,21 +635,24 @@ export function PortfolioView({
                   </CardHeader>
                   <CardContent className="p-0">
                     <PositionsTable
-                      rows={positionRows}
+                      rows={native.isError ? [] : positionRows}
+                      bluePositions={blueRows}
                       groups={groups}
                       prices={prices}
                       busy={busy}
                       onAction={onPositionAction}
                       label="Portfolio positions"
                       emptyMessage={
-                        allPositionRows.length
+                        allPositionRows.length || bluePositions.length
                           ? "No positions match these assets."
-                          : undefined
+                          : live
+                            ? "No supported positions on this network."
+                            : undefined
                       }
                     />
                   </CardContent>
                 </Card>
-              )}
+              ) : null}
             </TabsContent>
             <TabsContent value="quotes">
               {account && portfolio.isError && !portfolio.data ? (
@@ -577,7 +662,9 @@ export function PortfolioView({
               ) : initialLoading ? (
                 <PortfolioTableSkeleton view="quotes" />
               ) : !account ? (
-                <Button onClick={onConnect}>Connect wallet</Button>
+                <div className="account-quotes-empty">
+                  <Button onClick={onConnect}>Connect wallet</Button>
+                </div>
               ) : (
                 <Card className="portfolio-table-card gap-0 py-0">
                   <CardHeader className="sr-only">
@@ -589,6 +676,7 @@ export function PortfolioView({
                   <CardContent className="p-0">
                     <QuotesTable
                       rows={quoteRows}
+                      bluePositions={blue.isError ? [] : bluePositions}
                       busy={busy}
                       onAction={onQuoteAction}
                       label="Portfolio quotes"

@@ -32,16 +32,3 @@ export async function readMorphoPages<T>(
   } while (cursor);
   return rows;
 }
-
-export async function readTokenLogo(
-  chainId: number,
-  address: string,
-  signal: AbortSignal,
-) {
-  const { data } = await readMorpho<{ data: { logo_uri?: string | null } }>(
-    `/tokens/${chainId}:${address.toLowerCase()}`,
-    new URLSearchParams(),
-    signal,
-  );
-  return data.logo_uri?.startsWith("https://") ? data.logo_uri : null;
-}

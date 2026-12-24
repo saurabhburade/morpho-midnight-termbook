@@ -1,3 +1,4 @@
+import { zeroAddress } from "viem";
 import { DAY, MAX_TICK, WAD } from "./quote.ts";
 
 function halfDown(value: bigint, divisor: bigint) {
@@ -85,4 +86,38 @@ export function proposedTick(aprWad: bigint, tenor: number, spacing: number) {
     else high = mid;
   }
   return low * spacing;
+}
+
+type Terms = {
+  maker: string;
+  allowedTaker: string;
+  unitPrice: bigint;
+  settlementFee: bigint;
+  estimatedUnits: bigint;
+  collateralUnits: bigint;
+  remaining: bigint;
+  tenor: number;
+  buy: boolean;
+};
+const min = (a: bigint, b: bigint) => (a < b ? a : b);
+
+// Mirror Midnight's bid settlement. The ask cap is denominated in proceeds,
+// so a better bid can consume the same principal with fewer debt units.
+export function matchUnits(bid: Terms, ask: Terms) {
+  const net = bid.unitPrice - bid.settlementFee;
+  if (
+    !bid.buy ||
+    ask.buy ||
+    bid.tenor !== ask.tenor ||
+    bid.maker === ask.maker ||
+    (bid.allowedTaker !== zeroAddress && bid.allowedTaker !== ask.maker) ||
+    (ask.allowedTaker !== zeroAddress && ask.allowedTaker !== bid.maker) ||
+    net <= 0n ||
+    net < ask.unitPrice
+  )
+    return 0n;
+  const cap = unitsForCap(ask.remaining, net, false);
+  const units = min(cap, min(bid.estimatedUnits, ask.collateralUnits));
+  const proceeds = (units * net) / WAD;
+  return ceilDiv(proceeds * WAD, net);
 }

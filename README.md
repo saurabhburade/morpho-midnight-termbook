@@ -2,6 +2,10 @@
 
 A fixed-rate lending order book built on Morpho Midnight. Lenders sign bids and borrowers sign asks offchain. Each fill opens a native Midnight position that matures at the fill timestamp plus the signed tenor. The verified Ethereum and Base configurations use USDC as the loan asset.
 
+Configure Ethereum and Base in [packages/sdk/chains.json](packages/sdk/chains.json). Public catalogs and wallet positions work before product deployment.
+
+[Deploy the read-only POC with Fly, Turso, Envio Cloud and a static frontend](docs/base-poc.md)
+
 ## Problem
 
 When a quote targets a calendar maturity, a later fill gives the parties a shorter loan. A rolling-tenor quote keeps the duration fixed. Two fills of a 90-day quote on different days each run for 90 days, with separate maturity markets and one shared quote budget.
@@ -9,7 +13,7 @@ When a quote targets a calendar maturity, a later fill gives the parties a short
 ## Intended users
 
 - **Lenders** posting fixed-rate USDC bids or filling borrow asks.
-- **Borrowers** posting WETH-backed asks or accepting a bid for a chosen duration.
+- **Borrowers** posting collateral-backed asks or accepting a bid for a chosen duration.
 - **Builders** integrating signed quotes, native positions, or multichain quote discovery.
 
 ## Technology stack
@@ -18,8 +22,8 @@ When a quote targets a calendar maturity, a later fill gives the parties a short
 | ------------------ | -------------------------------------------------------------- |
 | Settlement         | Morpho Midnight on Ethereum and Base, Solidity 0.8.34, Foundry |
 | Quotes             | EIP-712, OpenZeppelin ECDSA, native Midnight tick pricing      |
-| Quote book and CLI | Node.js, TypeScript, viem, filesystem-backed quote store       |
-| Web                | React, Be UI, RainbowKit, wagmi and viem                       |
+| Quote book and CLI | Node.js, TypeScript, viem, filesystem or Turso quote store     |
+| Web                | React, Be UI, Reown AppKit, wagmi and viem                     |
 | Verification       | Anvil, Forge, Vitest, Biome, Slither                           |
 
 ## Features
@@ -47,13 +51,29 @@ The demo fills both sides of the book, shows a shared bid budget across maturiti
 
 ## Web app
 
-Run `pnpm dev` (or `pnpm dev:fork`) and open the [local app](http://127.0.0.1:5173/). This starts a real, pinned Ethereum Anvil fork, deploys TermProduct, and connects the quote book and wallet. The market picker lists whitelisted Morpho Blue pairs with an active, listed [Midnight market](https://docs.morpho.org/api/midnight/markets/list-markets/), ranked by Blue TVL in USD. Clear **Midnight only** to include all listed Blue pairs. The browser remembers this setting. The home page browses markets. Selecting a market opens its terminal, and quote review uses that selected Blue market ID. Share the market terminal with `/<blue-market-id>`. The app looks up the ID on Ethereum and Base. Choose 30, 90, 180 or a custom number of days. The public terminal uses a nearby listed Midnight maturity as a reference for its chart, book, quotes, wallet positions and activity. Market previews project the reference quote’s simple APR over the chosen rolling tenor. Limit previews use the entered APR. Lenders supply the loan asset. Borrow limit previews estimate collateral from USD prices, maturity debt and a minimum health factor of 1.1. Only tenors enabled by the fork contract can be submitted on the fork. Public previews do not sign or submit orders. On the active local fork, opening a supported pair at `/<blue-market-id>` selects its local order book. The development server reuses a product for the same network, loan and collateral, or deploys one from the highest-outstanding listed, ungated template it can verify at the pinned block. Quotes use rolling maturity at execution and are local to that product. Other pairs remain available for public previews.
+The rate chart uses the selected interval to set the history window. Daily points cover 30 days, and intraday points cover 60 intervals. The x-axis shows up to five time labels.
 
-The local Anvil server checks newly published quotes against the same product and tenor. It prioritizes the best compatible price, then earlier publication, and skips self-trades and restricted counterparties. Matching uses the lender’s tick if the borrower’s minimum price is covered after settlement fees. A single transaction consumes both signed budgets and opens one loan. Any unfilled amount stays on the book. The standalone read-only server does not run a relayer.
+The order ticket opens on Lend with Market selected. The Borrow market ticket shows the connected wallet’s collateral-token balance beside the Collateral label.
+
+The cancellation review highlights the remaining quote amount and groups signed and filled amounts on one line. It shows the market, fixed APR, rolling maturity, quote expiry, and what happens to existing positions and any unused Morpho Blue funds or locked collateral.
+
+For Blue-backed lends, **Cancel quote** frees the unused balance for a new Blue-funded quote. **Cancel and withdraw** confirms cancellation first, then asks you to withdraw the Blue deposit to your wallet. The withdrawal requires available Blue liquidity and no other open quotes using that deposit. If only cancellation confirms, use **Withdraw Blue** on the closed quote to retry the withdrawal.
+
+Run `pnpm dev` or `pnpm dev:base` for the [local Base mainnet app](http://127.0.0.1:5173/?chainId=8453). This uses the deployed [v4 TermProduct](https://basescan.org/address/0x818950783F5E8135Eab848a695518763c24e9625) from block 74577535. The local API uses Turso. The Base browser build supports real user-confirmed transactions on this unaudited deployment. See [wallet controls and recovery](docs/base-poc.md#base-wallet-controls) before using funds. Run only one quote writer for that database. See [Base startup and indexer instructions](docs/base-poc.md#local-base-mainnet).
+
+The Base mainnet warning appears above the navigation. Dismissing it saves that preference in the browser for the current TermProduct address.
+
+### Optional Anvil demo
+
+Run `pnpm dev:fork` and open the [local app](http://127.0.0.1:5173/). This starts a real, pinned Ethereum Anvil fork, deploys TermProduct, and connects the quote book and wallet. The picker and market URLs use the ordered public list in [markets.ts](apps/web/src/config/markets.ts). Choose a market to open its terminal or use `/<blue-market-id>?chainId=1` for Ethereum and `?chainId=8453` for Base. **Midnight only** is an optional filter. [Add or remove a UI market](docs/base-poc.md#configure-the-frontend-market-list). Choose 30, 90, 180 or a custom number of days. The public terminal uses a nearby listed Midnight maturity as a reference for its chart, book, quotes, wallet positions and activity. Market previews project the reference quote’s simple APR over the chosen rolling tenor. Limit previews use the entered APR. Lenders supply the loan asset. Borrow limit previews estimate collateral from USD prices, maturity debt and a minimum health factor of 1.1. Only tenors enabled by the fork contract can be submitted on the fork. Public previews do not sign or submit orders. On the active local fork, opening a supported pair at `/<blue-market-id>` selects its local order book. The development server uses a single product for all configured IDs on that fork. Each ID has its own book, signed terms and fill history. Other pairs remain available for public previews.
+
+The local Anvil server checks newly published quotes against the same product, Blue ID and tenor. It prioritizes the best compatible price, then earlier publication, and skips self-trades and restricted counterparties. Matching uses the lender’s tick if the borrower’s minimum price is covered after settlement fees. A single transaction consumes both signed budgets and opens one loan. Any unfilled amount stays on the book. The standalone server does not run a relayer. On Base a user can review a crossing pair with **Match orders** and pay gas to settle it.
+
+On each side of the Loan Book, rows with the same displayed APR share one size. The total column is cumulative. When a trading row contains multiple quotes, choose the individual quote in the market ticket before reviewing the fill.
 
 To test automatic partial fills, publish a 100 USDC lend bid and a 25 USDC borrow ask from different test wallets at the same APR and tenor on an empty, zero-fee book. Expect one 25 USDC fill and 75 USDC remaining on the bid. Wallet approvals include the outstanding budgets of other open quotes sharing the same token and spender. In the web app, choosing Wallet for a lend limit first deposits the amount into the selected Blue market, then publishes a Blue-backed quote. Unfilled funds earn variable Blue interest. Signing or publication failure leaves confirmed funds in Blue; retry the same order to reuse the deposit. Cancellation or expiry leaves unused funds in Blue until withdrawn. CLI wallet bids still retain funds in the wallet, where external spending or revoked approvals can limit executable size.
 
-To test both sides, connect **Anvil Test Wallet**, use **Faucet**, choose **Limit**, review the rate and amount, and publish. For borrow asks the form suggests collateral using the fork oracle and the template LLTV. Use **Switch test wallet**, fund the second account, select the order book row and review the fill. Test balances require a compatible ERC-20 balance layout. The faucet only changes local fork state. Use `FORK_NETWORK=base pnpm dev:fork` with `BASE_ARCHIVE_RPC_URL` for a separate Base fork. The seeded history is Ethereum-only.
+To test both sides, connect **Anvil Test Wallet**, use **Faucet**, choose **Limit**, review the rate and amount, and publish. For borrow asks the form suggests collateral using the fork oracle and the Blue LLTV. Use **Switch test wallet**, fund the second account, select the order book row and review the fill. Test balances require a compatible ERC-20 balance layout. The faucet only changes local fork state. Use `FORK_NETWORK=base pnpm dev:fork` with `BASE_ARCHIVE_RPC_URL` for a separate Base fork. The seeded history is Ethereum-only.
 
 Borrower positions offer a single **Manage** button in My positions and the market positions panel. It opens three tabs: **Add collateral**, **Remove collateral**, and **Repayment**. Each tab uses the market ticket’s amount control and a percentage slider. Add collateral ranges over the wallet collateral balance; Remove collateral ranges over posted collateral and still requires the health check. Repayment ranges up to the smaller of wallet balance and debt, and includes a **Max** control. Enter a partial amount, or use Max to repay the full debt when the wallet balance covers it. Collateral removal is simulated against the current position and oracle price and must leave the position healthy. After repayment, **Release all collateral** in the Remove collateral tab releases the remaining collateral.
 
@@ -66,7 +86,7 @@ Set `FORK_SEED_HISTORY=0` for an empty book, or `FORK_HISTORY_STEPS` (2–48) to
 pnpm dev:fork
 ```
 
-Connect **Anvil Test Wallet** in RainbowKit and use **Faucet** to get test ETH, USDC and WETH. Publish a quote to the two-sided book, or select another wallet’s published quote, review the fill and confirm. **My positions** discovers the wallet’s markets from product fill events and reads balances directly from Midnight. You can repay, release collateral or look up a position by market ID. Use **My quotes** for cancellations and withdrawals of unused Morpho Blue funding. Wallet writes run on local Anvil deployments.
+Choose **Anvil Test Wallet** from **Connect wallet** and use **Faucet** to get test ETH, USDC and WETH. Publish a quote to the two-sided book, or select another wallet’s published quote, review the fill and confirm. **My positions** discovers the wallet’s markets from product fill events and reads balances directly from Midnight. You can repay, release collateral or look up a position by market ID. Use **My quotes** for cancellations and withdrawals of unused Morpho Blue funding. This demo uses local Anvil. The separate Base launcher has no faucet, unlocked accounts or server signing.
 
 ## Architecture
 
@@ -89,7 +109,9 @@ The optional [Envio indexer](apps/indexer/README.md) persists TermProduct execut
 
 ## Verified networks
 
-The addresses below are the native Midnight cores used by the fixtures. Deploy `TermProduct` with the chain’s official `BlueBuyCallbackFactory` and a compatible Midnight market template. The template determines the loan asset, and the SDK reads its symbol and decimals from the token contract.
+The addresses below are the native Midnight cores used by the fixtures. Deploy one `TermProduct(core, initialTenors, factory)` per network. Use the official Midnight core and BlueBuyCallbackFactory. The contract resolves both assets, the oracle and LLTV directly from the signed Blue ID. See [risk policy and signature changes](docs/architecture.md#market-and-tenor-policy) before deploying.
+
+Edit only the per-chain `blueMarketIds` array in [chains.json](packages/sdk/chains.json) to list or delist a server book. Browser visibility is configured separately. Restart the API or rebuild its image. No asset address, native market ID, administrator transaction or redeployment is needed. Unlisted quotes remain valid onchain until closed. [Deployment and delisting runbook](docs/base-poc.md#enable-a-product)
 
 | Network  | Chain ID | Pinned fork block | Native Midnight core                                                   |
 | -------- | -------: | ----------------: | ---------------------------------------------------------------------- |

@@ -282,6 +282,7 @@ export function productConfig(product: Address) {
 export async function previewMarketTerms(
   client: PublicClient,
   product: Address,
+  tradingMarketId: Hex,
   tenor: number,
   executionTimestamp: bigint,
   blockNumber?: bigint,
@@ -289,7 +290,7 @@ export async function previewMarketTerms(
   const { result } = await client.simulateContract({
     ...productConfig(product),
     functionName: "marketTerms",
-    args: [tenor, executionTimestamp],
+    args: [tradingMarketId, tenor, executionTimestamp],
     blockNumber,
   });
   return result;

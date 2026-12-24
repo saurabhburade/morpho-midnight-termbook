@@ -4,18 +4,21 @@ import {
   type PublicClient,
   erc20Abi,
   keccak256,
+  zeroAddress,
 } from "viem";
+import { readBlueMarket } from "./blue.ts";
+import { POLICY_HASH, fixedHex } from "./quote.ts";
 import { type Network, marketId, networks, productConfig } from "./chain.ts";
 
 export type DeploymentSelection = {
   network: Network;
   chainId: number;
   product: Address;
-  template?: Hex;
-  wrappedCollateral?: Address;
+
+  tradingMarketId?: Hex;
 };
 
-export async function readDeployment(
+export async function readProduct(
   client: PublicClient,
   selection: DeploymentSelection,
 ) {
@@ -27,32 +30,26 @@ export async function readDeployment(
     );
   }
 
+  const local = selection.network === "ethereum" ? 31337 : 31338;
+  if (chainId !== pin.chainId && chainId !== local)
+    throw new Error("Network and signing chain mismatch");
   const call = productConfig(selection.product);
-  const [core, template, market, wrapped, tenors, blueFactory, blue] =
-    await Promise.all([
-      client.readContract({ ...call, functionName: "core" }),
-      client.readContract({ ...call, functionName: "templateCommitment" }),
-      client.readContract({ ...call, functionName: "canonicalMarket" }),
-      client.readContract({ ...call, functionName: "weth" }),
-      client.readContract({ ...call, functionName: "tenors" }),
-      client.readContract({ ...call, functionName: "blueFactory" }),
-      client.readContract({ ...call, functionName: "blue" }),
-    ]);
+
+  const [core, tenors, blueFactory, blue, policyHash] = await Promise.all([
+    client.readContract({ ...call, functionName: "core" }),
+    client.readContract({ ...call, functionName: "tenors" }),
+    client.readContract({ ...call, functionName: "blueFactory" }),
+    client.readContract({ ...call, functionName: "blue" }),
+    client.readContract({ ...call, functionName: "POLICY_HASH" }),
+  ]);
   if (
     core.toLowerCase() !== pin.core.toLowerCase() ||
-    market.midnight !== core ||
-    market.chainId !== BigInt(pin.chainId) ||
-    template !== (selection.template ?? pin.templateId) ||
-    marketId(market) !== template ||
-    wrapped.toLowerCase() !==
-      (selection.wrappedCollateral ?? pin.wrappedCollateral).toLowerCase() ||
     blueFactory !== pin.blueFactory ||
-    blue !== pin.blue
-  ) {
-    throw new Error(
-      "Product does not match the configured Midnight deployment and template",
-    );
-  }
+    blue !== pin.blue ||
+    policyHash !== POLICY_HASH ||
+    !tenors.length
+  )
+    throw new Error("Unexpected Midnight deployment or product policy");
   const [code, factoryCode] = await Promise.all([
     client.getCode({ address: core }),
     client.getCode({ address: blueFactory }),
@@ -61,13 +58,55 @@ export async function readDeployment(
     throw new Error("Unexpected Midnight core bytecode");
   if (!factoryCode || keccak256(factoryCode) !== pin.blueFactoryCodeHash)
     throw new Error("Unexpected Midnight Blue callback factory bytecode");
+  return { core, chainId, tenors, blueFactory, blue, policyHash };
+}
+
+export async function readDeployment(
+  client: PublicClient,
+  selection: DeploymentSelection,
+) {
+  const { core, chainId, tenors, blueFactory, blue, policyHash } =
+    await readProduct(client, selection);
+  const call = productConfig(selection.product);
+  const tradingMarketId = fixedHex(selection.tradingMarketId, 32);
+  const params = await readBlueMarket(client, blue, tradingMarketId);
+  const wrapped = params.collateralToken;
+  const market = await client.readContract({
+    ...call,
+    functionName: "marketAt",
+    args: [tradingMarketId, tenors[0], 0n],
+  });
+  const expected = {
+    chainId: BigInt(chainId),
+    midnight: core,
+    loanToken: params.loanToken,
+    collateralParams: [
+      {
+        token: wrapped,
+        lltv: params.lltv,
+        liquidationCursor: 300000000000000000n,
+        oracle: params.oracle,
+      },
+    ],
+    maturity: BigInt(tenors[0]),
+    rcfThreshold: 0n,
+    enterGate: zeroAddress,
+    liquidatorGate: zeroAddress,
+  };
+  if (
+    !params.lltv ||
+    params.lltv >= 10n ** 18n ||
+    params.oracle === zeroAddress ||
+    wrapped === zeroAddress ||
+    params.loanToken === zeroAddress ||
+    marketId(market) !== marketId(expected)
+  )
+    throw new Error("Product changed the Blue market or risk policy");
   const wrappedIndex = market.collateralParams.findIndex(
     ({ token }) => token === wrapped,
   );
   if (wrappedIndex < 0)
-    throw new Error(
-      "Configured wrapped collateral is absent from the template",
-    );
+    throw new Error("Blue collateral missing from derived market");
   const loan = { address: market.loanToken, abi: erc20Abi } as const;
   const [loanSymbol, loanDecimals, collateralSymbol, collateralDecimals] =
     await Promise.all([
@@ -91,7 +130,8 @@ export async function readDeployment(
     core,
     blueFactory,
     blue,
-    template,
+    tradingMarketId,
+    policyHash,
     market,
     wrapped,
     wrappedIndex,

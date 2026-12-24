@@ -9,93 +9,27 @@ import {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("market rate", () => {
-  it("uses the last executed rate in an interval and keeps its real fill time", async () => {
-    const end = 1800000000;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(
-        Response.json({
-          source: "rpc",
-          end: String(end),
-          fills: [
-            {
-              buy: true,
-              executionTimestamp: String(end - 299),
-              maturity: String(end - 299 + 365 * DAY),
-              units: "106",
-              buyerAssets: "100",
-              sellerAssets: "99",
-            },
-            {
-              buy: true,
-              executionTimestamp: String(end - 250),
-              maturity: String(end - 250 + 365 * DAY),
-              units: "102",
-              buyerAssets: "100",
-              sellerAssets: "99",
-            },
-          ],
-        }),
-      ),
-    );
-    const history = await readProductRate(
-      { id: "anvil-ethereum" } as Deployment,
-      365 * DAY,
-      { interval: 300, window: 600 },
-      new AbortController().signal,
-    );
-    expect(history.bars[0].lend).toBeCloseTo(2, 8);
-    expect(history.bars[0].lastFillAt).toEqual({
-      lend: end - 250,
-      borrow: null,
-    });
-    expect(history.lendCount).toBe(2);
-  });
-
-  it("charts consumed lend bids and borrow asks across rolling maturities using the fork clock", async () => {
-    const end = 1800000000;
-    const deployment = { id: "anvil-ethereum" } as Deployment;
-    const fill = (executionTimestamp: number, tenor: number, buy: boolean) => ({
-      buy,
-      executionTimestamp: String(executionTimestamp),
-      maturity: String(executionTimestamp + tenor),
-      units: "106000000",
-      buyerAssets: "100000000",
-      sellerAssets: "99000000",
-    });
-    const fetch = vi.fn().mockResolvedValue(
-      Response.json({
-        source: "rpc",
-        end: String(end),
-        fills: [fill(end - 300, 365 * DAY, true), fill(end, 365 * DAY, false)],
-      }),
-    );
+  it("requests chart-ready samples with separate tenor, window and interval", async () => {
+    const chart = {
+      source: "envio",
+      samples: [{ timestamp: 300, lend: 2, borrow: 3 }],
+    };
+    const fetch = vi.fn().mockResolvedValue(Response.json(chart));
     vi.stubGlobal("fetch", fetch);
     const signal = new AbortController().signal;
-    const history = await readProductRate(
-      deployment,
-      365 * DAY,
-      { interval: 300, window: 600 },
-      signal,
+    expect(
+      await readProductRate(
+        { id: "base" } as Deployment,
+        90 * DAY,
+        { interval: 300, window: 600 },
+        signal,
+      ),
+    ).toEqual(chart);
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/history?deployment=base&tenor=7776000&interval=300&window=600",
+      { signal },
     );
-    expect(history).toMatchObject({
-      source: "rpc",
-      lendCount: 1,
-      borrowCount: 1,
-      start: end - 600,
-      end,
-    });
-    expect(history.bars).toHaveLength(2);
-    expect(history.bars[0].lend).toBeCloseTo(6, 8);
-    expect(history.bars[0].borrow).toBeNull();
-    expect(history.bars[1].borrow).toBeCloseTo(7.070707, 5);
-    expect(history.bars[1].lend).toBeNull();
-    expect(fetch.mock.calls[0][0]).toContain(
-      "/api/history?deployment=anvil-ethereum",
-    );
-    expect(fetch.mock.calls[0][1].signal).toBe(signal);
   });
-
   it("finds the closest unexpired maturity for the requested tenor", () => {
     const now = 100 * DAY;
     const markets = [

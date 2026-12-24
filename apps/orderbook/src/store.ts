@@ -69,15 +69,7 @@ export class QuoteStore {
           );
         }),
       );
-      const signed = parseSignedQuote(raw);
-      const publication: Publication | undefined = raw.publication
-        ? {
-            receivedAt: uint(raw.publication.receivedAt, 64),
-            blockNumber: uint(raw.publication.blockNumber, 64),
-            timestamp: uint(raw.publication.timestamp, 64),
-          }
-        : undefined;
-      return { signed, ...(publication ? { publication } : {}) };
+      return parseEntry(raw);
     } catch (error) {
       if (hasCode(error, "ENOENT")) return null;
       throw error;
@@ -167,3 +159,16 @@ export class QuoteStore {
     return archived;
   }
 }
+
+export function parseEntry(raw: { publication?: Record<string, unknown> }) {
+  const signed = parseSignedQuote(raw);
+  const publication: Publication | undefined = raw.publication
+    ? {
+        receivedAt: uint(raw.publication.receivedAt, 64),
+        blockNumber: uint(raw.publication.blockNumber, 64),
+        timestamp: uint(raw.publication.timestamp, 64),
+      }
+    : undefined;
+  return { signed, ...(publication ? { publication } : {}) };
+}
+export type QuoteRepository = Pick<QuoteStore, keyof QuoteStore>;

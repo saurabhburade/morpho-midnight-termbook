@@ -1,54 +1,14 @@
-import { zeroAddress, type Hex } from "viem";
-import {
-  WAD,
-  ceilDiv,
-  unitsForCap,
-  type SignedQuote,
-} from "../../../packages/sdk/src/index.ts";
+import type { Hex } from "viem";
+import type { SignedQuote } from "../../../packages/sdk/src/quote.ts";
+import { matchUnits } from "../../../packages/sdk/src/math.ts";
 import type { Book } from "./book.ts";
-
-type Row = Awaited<ReturnType<Book["list"]>>["bids"][number];
-type Terms = Pick<
-  Row,
-  | "maker"
-  | "allowedTaker"
-  | "unitPrice"
-  | "settlementFee"
-  | "estimatedUnits"
-  | "collateralUnits"
-  | "remaining"
-  | "tenor"
-  | "buy"
->;
+export { matchUnits };
 export type Relay = (
   book: Book,
   bid: SignedQuote,
   ask: SignedQuote,
   units: bigint,
 ) => Promise<Hex>;
-
-const min = (a: bigint, b: bigint) => (a < b ? a : b);
-
-// Mirror Midnight's bid settlement. The ask cap is denominated in proceeds,
-// so a better bid can consume the same principal with fewer debt units.
-export function matchUnits(bid: Terms, ask: Terms) {
-  const net = bid.unitPrice - bid.settlementFee;
-  if (
-    !bid.buy ||
-    ask.buy ||
-    bid.tenor !== ask.tenor ||
-    bid.maker === ask.maker ||
-    (bid.allowedTaker !== zeroAddress && bid.allowedTaker !== ask.maker) ||
-    (ask.allowedTaker !== zeroAddress && ask.allowedTaker !== bid.maker) ||
-    net <= 0n ||
-    net < ask.unitPrice
-  )
-    return 0n;
-  const cap = unitsForCap(ask.remaining, net, false);
-  const units = min(cap, min(bid.estimatedUnits, ask.collateralUnits));
-  const proceeds = (units * net) / WAD;
-  return ceilDiv(proceeds * WAD, net);
-}
 
 export function createMatcher(relay: Relay) {
   // One relay account submits transactions across all local products.
@@ -61,7 +21,7 @@ export function createMatcher(relay: Relay) {
       for (;;) {
         const { bids, asks, snapshot } = await book.list(
           signed.quote.tenor,
-          book.deployment.template,
+          book.deployment.policyHash,
         );
         if (snapshot.stale) throw new Error("Stale order book");
         const buy = signed.quote.buy;

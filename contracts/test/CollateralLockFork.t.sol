@@ -27,14 +27,14 @@ contract CollateralLockForkTest is ForkBase {
         bytes memory asig = _signature(ask);
         product.matchQuotes(bid, bs, ask, asig, 25e6);
         _eq(MIDNIGHT.debt(id, borrower), 35e6);
-        _eq(MIDNIGHT.collateral(id, borrower, 1), 35e15);
-        _eq(product.wethPosted(digest), 35e15);
-        _eq(product.collateralEscrow(digest), ask.maxWeth - 35e15);
+        _eq(MIDNIGHT.collateral(id, borrower, 0), 35e15);
+        _eq(product.collateralPosted(digest), 35e15);
+        _eq(product.collateralEscrow(digest), ask.maxCollateral - 35e15);
         _eq(WRAPPED.balanceOf(borrower), 0);
         vm.prank(borrower);
         product.withdrawQuoteCollateral(ask, true);
-        _eq(WRAPPED.balanceOf(borrower), ask.maxWeth - 35e15);
-        _eq(MIDNIGHT.collateral(id, borrower, 1), 35e15);
+        _eq(WRAPPED.balanceOf(borrower), ask.maxCollateral - 35e15);
+        _eq(MIDNIGHT.collateral(id, borrower, 0), 35e15);
         _eq(MIDNIGHT.consumed(borrower, _group(ask)), type(uint128).max);
     }
 
@@ -85,9 +85,9 @@ contract CollateralLockForkTest is ForkBase {
         vm.expectRevert();
         vm.prank(lender);
         product.fill(ask, signature, _req(false, 25e6, 0));
-        _eq(product.collateralEscrow(digest), ask.maxWeth);
-        _eq(product.wethPosted(digest), 0);
-        _eq(WRAPPED.balanceOf(address(product)), ask.maxWeth);
+        _eq(product.collateralEscrow(digest), ask.maxCollateral);
+        _eq(product.collateralPosted(digest), 0);
+        _eq(WRAPPED.balanceOf(address(product)), ask.maxCollateral);
         _eq(MIDNIGHT.consumed(borrower, _group(ask)), 0);
     }
 }

@@ -8,3 +8,6 @@ contracts/broadcast/
 .data/
 artifacts/
 .DS_Store
+
+.env.fly
+.env.local

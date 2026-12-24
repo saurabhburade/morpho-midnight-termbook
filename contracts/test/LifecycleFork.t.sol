@@ -34,7 +34,7 @@ contract LifecycleHandler is TestBase {
         borrower = debtor;
         third = liquidator;
         initialDebt = MIDNIGHT.debt(id, borrower);
-        initialCollateral = MIDNIGHT.collateral(id, borrower, 1);
+        initialCollateral = MIDNIGHT.collateral(id, borrower, 0);
         require(initialDebt != 0 && initialCollateral != 0, "lifecycle fixture is empty");
         address[4] memory users = [borrower, lender, third, address(MIDNIGHT)];
         for (uint256 i; i < users.length; ++i) {
@@ -61,7 +61,7 @@ contract LifecycleHandler is TestBase {
         } else if (operation == 3 && debt == 0 && initialCollateral > seized + released) {
             uint256 assets = _size(size, initialCollateral - seized - released);
             vm.prank(borrower);
-            MIDNIGHT.withdrawCollateral(market, 1, assets, borrower, borrower);
+            MIDNIGHT.withdrawCollateral(market, 0, assets, borrower, borrower);
             released += assets;
         } else if (operation == 4 && debt != 0) {
             _postMaturityTake(_size(size, debt));
@@ -84,14 +84,14 @@ contract LifecycleHandler is TestBase {
         if (block.timestamp <= market.maturity) {
             vm.expectRevert(IMidnight.NotLiquidatable.selector);
             vm.prank(third);
-            MIDNIGHT.liquidate(market, 1, 0, units, borrower, true, third, address(0), "");
+            MIDNIGHT.liquidate(market, 0, 0, units, borrower, true, third, address(0), "");
             return;
         }
         _liquidate(units, true, IOracle(WETH_ORACLE).price());
     }
 
     function _liquidate(uint256 units, bool postMaturity, uint256 oraclePrice) private {
-        uint256 incentive = maxLif(market.collateralParams[1].lltv, market.collateralParams[1].liquidationCursor);
+        uint256 incentive = maxLif(market.collateralParams[0].lltv, market.collateralParams[0].liquidationCursor);
         if (postMaturity) {
             uint256 elapsed = block.timestamp - market.maturity;
             uint256 ramp = elapsed < 1 hours ? elapsed : 1 hours;
@@ -101,12 +101,18 @@ contract LifecycleHandler is TestBase {
         // forge-lint: disable-next-line(divide-before-multiply)
         uint256 collateralOut = (units * incentive / 1e18) * 1e36 / oraclePrice;
         vm.prank(third);
-        (uint256 actualSeized, uint256 paid) =
-            MIDNIGHT.liquidate(market, 1, 0, units, borrower, postMaturity, third, address(0), "");
-        _eq(actualSeized, collateralOut);
-        _eq(paid, units);
-        liquidated += units;
-        seized += collateralOut;
+        try MIDNIGHT.liquidate(market, 0, 0, units, borrower, postMaturity, third, address(0), "") returns (
+            uint256 actualSeized, uint256 paid
+        ) {
+            _eq(actualSeized, collateralOut);
+            _eq(paid, units);
+            liquidated += units;
+            seized += collateralOut;
+        } catch (bytes memory reason) {
+            // With no dust exemption the core must reject repayments beyond health recovery.
+            require(!postMaturity && bytes4(reason) == IMidnight.RecoveryCloseFactorConditionsViolated.selector);
+            _eq(MIDNIGHT.debt(id, borrower), initialDebt - repaid - liquidated);
+        }
     }
 
     function _size(uint128 proposed, uint256 cap) private pure returns (uint256) {
@@ -117,7 +123,7 @@ contract LifecycleHandler is TestBase {
         _eq(MIDNIGHT.debt(id, borrower), initialDebt - repaid - liquidated);
         _eq(MIDNIGHT.credit(id, lender), initialDebt - redeemed);
         _eq(MIDNIGHT.withdrawable(id), repaid + liquidated - redeemed);
-        _eq(MIDNIGHT.collateral(id, borrower, 1), initialCollateral - seized - released);
+        _eq(MIDNIGHT.collateral(id, borrower, 0), initialCollateral - seized - released);
         _eq(MIDNIGHT.lossFactor(id), 0);
         _eq(USD.balanceOf(borrower), loanBalance[0] - repaid);
         _eq(USD.balanceOf(lender), loanBalance[1] + redeemed);
@@ -159,7 +165,7 @@ contract LifecycleForkInvariantTest is ForkBase {
         handler.assertLedger();
         _eq(MIDNIGHT.debt(otherMarket, borrower), UNITS);
         _eq(MIDNIGHT.credit(otherMarket, lender), UNITS);
-        _eq(MIDNIGHT.collateral(otherMarket, borrower, 1), COLLATERAL);
+        _eq(MIDNIGHT.collateral(otherMarket, borrower, 0), COLLATERAL);
         _eq(MIDNIGHT.withdrawable(otherMarket), 0);
         _eq(MIDNIGHT.lossFactor(otherMarket), 0);
         _eq(USD.balanceOf(address(product)), 0);

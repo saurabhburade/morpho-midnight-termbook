@@ -12,7 +12,7 @@ const usd = new Intl.NumberFormat("en-US", {
 function priceLabel(value: number | null | undefined) {
   return value != null && Number.isFinite(value) && value > 0
     ? usd.format(value)
-    : usd.format(0);
+    : "—";
 }
 
 export function MarketParameters({

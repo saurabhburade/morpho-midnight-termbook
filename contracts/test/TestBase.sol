@@ -7,6 +7,7 @@ import {IBlueBuyCallbackFactory, BlueMarketParams} from "../src/interfaces/IBlue
 import {CollateralParams, IMidnight, Market} from "midnight/interfaces/IMidnight.sol";
 
 interface Vm {
+    function etch(address, bytes calldata) external;
     function addr(uint256) external returns (address);
     function sign(uint256, bytes32) external returns (uint8, bytes32, bytes32);
     function prank(address) external;
@@ -53,6 +54,25 @@ abstract contract TestBase {
     address internal borrower;
     address internal third;
 
+    bytes32 internal constant POLICY = keccak256("Blue.singleCollateral.cursor=300000000000000000.rcf=0.gates=0.v1");
+    bytes32 internal constant TRADE = 0x94b823e6bd8ea533b4e33fbc307faea0b307301bc48763acc4d4aa4def7636cd;
+    bytes32 internal tradingId = TRADE;
+
+    function _mockBlue(address core, address loan, address collateral) internal {
+        vm.mockCall(address(ETH_BLUE_FACTORY), abi.encodeCall(IBlueBuyCallbackFactory.MIDNIGHT, ()), abi.encode(core));
+        vm.mockCall(address(ETH_BLUE_FACTORY), abi.encodeCall(IBlueBuyCallbackFactory.BLUE, ()), abi.encode(this));
+        if (loan.code.length == 0) vm.etch(loan, hex"00");
+        if (collateral.code.length == 0) vm.etch(collateral, hex"00");
+        vm.etch(WETH_ORACLE, hex"00");
+        vm.mockCall(core, abi.encodeCall(IMidnight.isLltvEnabled, (0.86e18)), abi.encode(true));
+        vm.mockCall(core, abi.encodeCall(IMidnight.isLiquidationCursorEnabled, (0.3e18)), abi.encode(true));
+        BlueMarketParams memory params =
+            BlueMarketParams(loan, collateral, WETH_ORACLE, 0x870aC11D48B15DB9a138Cf899d20F13F79Ba00BC, 0.86e18);
+        tradingId = keccak256(abi.encode(params));
+        vm.mockCall(address(this), abi.encodeWithSignature("idToMarketParams(bytes32)"), abi.encode(params));
+        vm.mockCall(address(this), abi.encodeWithSignature("idToMarketParams(bytes32)", tradingId), abi.encode(params));
+    }
+
     function _tenors() internal pure returns (uint32[] memory terms) {
         terms = new uint32[](3);
         terms[0] = 30 days;
@@ -73,8 +93,15 @@ abstract contract TestBase {
         return Market(1, address(MIDNIGHT), USDC, params, 1798210800, 300000e6, address(0), address(0));
     }
 
+    function _rolling() internal pure returns (Market memory) {
+        CollateralParams[] memory params = new CollateralParams[](1);
+        params[0] = CollateralParams(WETH, 0.86e18, 0.3e18, WETH_ORACLE);
+        return Market(1, address(MIDNIGHT), USDC, params, 0, 0, address(0), address(0));
+    }
+
     function _quote(bool buy) internal view returns (TermProduct.Quote memory q) {
         q = TermProduct.Quote({
+            tradingMarketId: tradingId,
             maker: buy ? lender : borrower,
             buy: buy,
             tenor: 90 days,
@@ -84,10 +111,10 @@ abstract contract TestBase {
             maxAssets: 100000e6,
             continuousFeeCap: 0,
             allowedTaker: address(0),
-            templateCommitment: TEMPLATE,
+            policyHash: POLICY,
             salt: bytes32(uint256(1)),
-            wethPerUnitWad: buy ? 0 : 1e27,
-            maxWeth: buy ? 0 : 100 ether,
+            collateralPerUnitWad: buy ? 0 : 1e27,
+            maxCollateral: buy ? 0 : 100 ether,
             blueMarketId: bytes32(0),
             revolving: false,
             lockCollateral: false
@@ -112,7 +139,7 @@ abstract contract TestBase {
         pure
         returns (TermProduct.FillRequest memory)
     {
-        return TermProduct.FillRequest(units, buy ? 1 : type(uint256).max, buy ? 1 : 0, collateralAssets);
+        return TermProduct.FillRequest(units, buy ? 1 : type(uint256).max, 0, collateralAssets);
     }
 
     function _fill(TermProduct.Quote memory q, address taker, uint128 units, uint128 collateralAssets)

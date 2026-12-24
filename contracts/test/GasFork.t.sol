@@ -9,7 +9,7 @@ contract ForkGasTest is ForkBase {
     function testGas_Deployment() public {
         uint32[] memory tenors = _tenors();
         uint256 beforeCreation = gasleft();
-        new TermProduct(MIDNIGHT, TEMPLATE, WETH, tenors, ETH_BLUE_FACTORY);
+        new TermProduct(MIDNIGHT, tenors, ETH_BLUE_FACTORY);
         uint256 used = beforeCreation - gasleft();
         vm.snapshotValue("fork", "deployment", used);
     }
@@ -27,7 +27,7 @@ contract ForkGasTest is ForkBase {
         TermProduct.Quote memory q = _quote(true);
         q.tick = 6744;
         q.maxAssets = UNITS;
-        MIDNIGHT.touchMarket(product.marketAt(q.tenor, START));
+        MIDNIGHT.touchMarket(product.marketAt(TRADE, q.tenor, START));
         _fill(q, borrower, UNITS, COLLATERAL);
         vm.snapshotGasLastCall("fork", "bid-full-preinitialized");
     }
@@ -45,7 +45,7 @@ contract ForkGasTest is ForkBase {
         TermProduct.Quote memory q = _quote(false);
         q.tick = 6744;
         q.maxAssets = UNITS / 4;
-        MIDNIGHT.touchMarket(product.marketAt(q.tenor, START));
+        MIDNIGHT.touchMarket(product.marketAt(TRADE, q.tenor, START));
         _fill(q, third, UNITS / 4, 0);
         vm.snapshotGasLastCall("fork", "ask-full-preinitialized");
     }
@@ -67,7 +67,7 @@ contract ForkGasTest is ForkBase {
     function testGas_HealthLiquidation() public {
         (Market memory market,) = _open();
         _price(700e24);
-        _payOrSeize(market, UNITS, false);
+        _payOrSeize(market, 1000e6, false);
         vm.snapshotGasLastCall("fork", "health-liquidation");
     }
 
@@ -87,7 +87,7 @@ contract ForkGasTest is ForkBase {
         MIDNIGHT.withdraw(market, UNITS, lender, lender);
         vm.snapshotGasLastCall("fork", "redeem");
         vm.prank(borrower);
-        MIDNIGHT.withdrawCollateral(market, 1, COLLATERAL, borrower, borrower);
+        MIDNIGHT.withdrawCollateral(market, 0, COLLATERAL, borrower, borrower);
         vm.snapshotGasLastCall("fork", "collateral-withdraw");
     }
 }

@@ -7,7 +7,7 @@ import {
   parseMarket,
 } from "../../../packages/sdk/src/index.ts";
 import { Book } from "./book.ts";
-import { productHistory } from "./history.ts";
+import { productChart, productHistory } from "./history.ts";
 import { QuoteStore } from "./store.ts";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -29,7 +29,8 @@ function historyBook() {
       core: address(fixture.core),
       blue: address(fixture.blue),
       blueFactory: address(fixture.blueFactory),
-      template: fixedHex(fixture.templateId, 32),
+      tradingMarketId: fixedHex(fixture.demoBlueMarket, 32),
+      policyHash: fixedHex(fixture.demoBlueMarket, 32),
       market: parseMarket(fixture.market),
       wrapped: address(fixture.market.collateralParams[1].token),
       wrappedIndex: 1,
@@ -57,6 +58,8 @@ test("history filters tenor and timestamps, sorts logs and calculates both execu
     digest,
     group: digest,
     marketId: digest,
+    tradingMarketId: book.deployment.tradingMarketId,
+    policyHash: book.deployment.policyHash,
     maker: zeroAddress,
     taker: zeroAddress,
     buy: true,
@@ -73,6 +76,8 @@ test("history filters tenor and timestamps, sorts logs and calculates both execu
   vi.spyOn(book, "fills").mockResolvedValue([
     { ...fill, logIndex: 1 },
     fill,
+    { ...fill, tradingMarketId: digest },
+    { ...fill, policyHash: digest },
     { ...fill, tenor: 7776000 },
     { ...fill, executionTimestamp: 799n },
     { ...fill, executionTimestamp: 1001n },
@@ -100,6 +105,8 @@ test("Envio reads are scoped to chain, product, tenor and time window without re
   const variables = JSON.parse(fetch.mock.calls[0][1].body).variables;
   expect(variables).toMatchObject({
     chain: 31337,
+    trade: fixture.demoBlueMarket,
+    policyHash: fixture.demoBlueMarket,
     product: zeroAddress,
     tenor: "86400",
     from: "800",
@@ -126,4 +133,126 @@ test("Envio query failures surface instead of silently showing a different sourc
   await expect(productHistory(book, 86400, 1)).rejects.toThrow(
     "History window",
   );
+});
+
+test("chart uses actual principal per side, last execution per interval and holds through gaps without scanning publications", async () => {
+  const book = historyBook();
+  const fill = {
+    digest,
+    group: digest,
+    marketId: digest,
+    tradingMarketId: book.deployment.tradingMarketId,
+    policyHash: book.deployment.policyHash,
+    maker: zeroAddress,
+    taker: zeroAddress,
+    buy: true,
+    tenor: "86400",
+    units: "1001",
+    buyerAssets: "1000",
+    sellerAssets: "990",
+    transactionHash: digest,
+    blockNumber: "19",
+  };
+  const fills = [
+    {
+      ...fill,
+      units: "1005",
+      executionTimestamp: "651",
+      maturity: "87051",
+      logIndex: 0,
+    },
+    { ...fill, executionTimestamp: "680", maturity: "87080", logIndex: 1 },
+    {
+      ...fill,
+      buy: false,
+      executionTimestamp: "811",
+      maturity: "87211",
+      logIndex: 2,
+    },
+  ];
+  vi.stubEnv("INDEXER_URL", "https://indexer.example/graphql");
+  try {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(Response.json({ data: { Fill: fills } })),
+    );
+    const chart = await productChart(book, 86400, 500, 100);
+    expect(chart.samples.map((row) => row.lend)).toEqual([
+      0, 36.5, 36.5, 36.5, 36.5, 36.5,
+    ]);
+    expect(chart.samples.at(-1)?.borrow).toBeCloseTo(405.55556, 4);
+    expect(chart.samples.at(-1)?.lastFillAt).toEqual({
+      lend: 680,
+      borrow: 811,
+    });
+    expect(chart.bars[0].ohlc.open).toBeCloseTo(182.5);
+    expect(book.store.all).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+test("same product address uses the selected chain's Envio endpoint and credentials", async () => {
+  vi.stubEnv("INDEXER_URL", "https://shared.example");
+  vi.stubEnv("INDEXER_API_KEY", "shared");
+  vi.stubEnv("BASE_INDEXER_API_KEY", "base-only");
+  const fetch = vi
+    .fn()
+    .mockImplementation(async () => Response.json({ data: { Fill: [] } }));
+  vi.stubGlobal("fetch", fetch);
+  try {
+    const original = historyBook();
+    for (const [chainId, network] of [
+      [8453, "base"],
+      [1, "ethereum"],
+    ] as const) {
+      const url = `https://${network}.example`;
+      const book = new Book(
+        original.client,
+        { ...original.deployment, network, chainId },
+        original.store,
+        0n,
+        120n,
+        url,
+      );
+      vi.spyOn(book, "snapshot").mockResolvedValue(await original.snapshot());
+      await productChart(book, 86400, 500, 100);
+      const [target, request] = fetch.mock.calls.at(-1) ?? [];
+      expect(target).toBe(url);
+      expect(request.headers.authorization).toBe(
+        chainId === 8453 ? "Bearer base-only" : undefined,
+      );
+      expect(JSON.parse(request.body).variables).toMatchObject({
+        chain: chainId,
+        product: zeroAddress,
+      });
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+test("local Base history ignores an Anvil checkpoint or unavailable index and falls back to live RPC", async () => {
+  const book = historyBook();
+  book.deployment.chainId = 8453;
+  const rpc = vi.spyOn(book, "fills").mockResolvedValue([]);
+  const url = "http://127.0.0.1:8086/v1/graphql";
+  const meta = (chainId: number) =>
+    Response.json({
+      data: {
+        _meta: [
+          { chainId, isReady: true, startBlock: "0", progressBlock: "20" },
+        ],
+      },
+    });
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(meta(31337))
+    .mockRejectedValueOnce(Error("offline"))
+    .mockResolvedValueOnce(meta(8453))
+    .mockResolvedValueOnce(Response.json({ data: { Fill: [] } }));
+  vi.stubGlobal("fetch", fetch);
+  for (const source of ["rpc", "rpc", "envio"])
+    expect((await productHistory(book, 86400, 200, url)).source).toBe(source);
+  expect(rpc).toHaveBeenCalledTimes(2);
 });

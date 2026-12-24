@@ -9,7 +9,8 @@
     "start": "envio start",
     "typecheck": "tsc --noEmit",
     "test": "pnpm codegen:test && vitest run",
-    "check": "pnpm codegen:test && tsc --noEmit -p tsconfig.test.json && vitest run"
+    "check:base": "envio codegen --config config.base.cloud.yaml && tsc --noEmit",
+    "check": "pnpm check:base && pnpm codegen:test && tsc --noEmit -p tsconfig.test.json && vitest run"
   },
   "dependencies": {
     "envio": "3.20.0"

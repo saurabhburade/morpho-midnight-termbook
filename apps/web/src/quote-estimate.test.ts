@@ -84,13 +84,16 @@ describe("fork collateral", () => {
   it("quotes 8-decimal cbBTC per 1,000 USDC and rounds up at maturity", () => {
     expect(collateralDraft(draft, 30 * DAY, tokens, book)).toEqual({
       collateralPerUnitWad: 2619173000000000n,
-      maxWeth: "0.00002641",
+      maxCollateral: "0.00002641",
     });
   });
   it("suggests at least 1.1 HF and rejects collateral sized for the previous 1.05 minimum", () => {
     const suggested = collateralDraft(draft, 30 * DAY, tokens, book);
     const debt = quoteEstimate(draft.cap, draft.apr, 30 * DAY, 6)?.total ?? 0n;
-    const collateral = amount(suggested.maxWeth, tokens.collateralDecimals);
+    const collateral = amount(
+      suggested.maxCollateral,
+      tokens.collateralDecimals,
+    );
     expect(borrowHealthFactor(debt, collateral, book)).toBeGreaterThanOrEqual(
       1.1,
     );
@@ -110,7 +113,7 @@ describe("fork collateral", () => {
     const suggested = collateralDraft(draft, 30 * DAY, tokens, blueBook);
     expect(suggested.collateralPerUnitWad).toBe(2993564000000000n);
     const extra = collateralDraft(draft, 30 * DAY, tokens, blueBook, "0.5");
-    expect(extra.maxWeth).toBe("0.5");
+    expect(extra.maxCollateral).toBe("0.5");
     expect(extra.collateralPerUnitWad).toBe(
       (50000000n * 10n ** 18n) / 1008220n,
     );
@@ -133,7 +136,7 @@ describe("fork collateral", () => {
       collateralDraft(draft, 30 * DAY, { ...tokens, loanDecimals: 18 }, other),
     ).toEqual({
       collateralPerUnitWad: 2620n,
-      maxWeth: "0.00002642",
+      maxCollateral: "0.00002642",
     });
   });
   it("does not suggest collateral from stale or missing prices", () => {
@@ -143,7 +146,7 @@ describe("fork collateral", () => {
     ])
       expect(collateralDraft(draft, 30 * DAY, tokens, source)).toEqual({
         collateralPerUnitWad: 0n,
-        maxWeth: "",
+        maxCollateral: "",
       });
   });
 });

@@ -58,7 +58,8 @@ const fillTimeLabel = new Intl.DateTimeFormat("en-GB", {
 });
 
 function chartData(interval: number, history: MarketRateHistory | undefined) {
-  const samples = marketRateSamples(history, interval, true);
+  const samples =
+    history?.samples ?? marketRateSamples(history, interval, true);
   const timestamps = samples.map((sample) => sample.timestamp);
   const series: LineChartSeries[] = sideInfo.map((side) => ({
     ...side,
@@ -87,7 +88,7 @@ function chartData(interval: number, history: MarketRateHistory | undefined) {
 
 export function MarketLineChart(
   props:
-    | { market?: RateMarket }
+    | { market?: RateMarket; chainId: number }
     | {
         deployment: Deployment;
         tenor: number;
@@ -111,7 +112,12 @@ export function MarketLineChart(
             props.tenor,
             selectedInterval,
           ]
-        : ["midnight-apr-history", props.market?.market_id, selectedInterval],
+        : [
+            "midnight-apr-history",
+            props.chainId,
+            props.market?.market_id,
+            selectedInterval,
+          ],
     queryFn:
       "deployment" in props
         ? ({ signal }) =>
@@ -191,6 +197,7 @@ export function MarketLineChart(
             className="trading-chart-plot"
             height="fill"
             fadeEdges={false}
+            maxCategoryLabels={5}
             showActiveLabel={false}
             rightPadding={
               selectedInterval === "1h" || selectedInterval === "4h" ? 40 : 22

@@ -29,7 +29,7 @@ export async function readBlueMarket(
   client: PublicClient,
   blue: Address,
   id: Hex,
-  loanToken: Address,
+  loanToken?: Address,
   blockNumber?: bigint,
 ) {
   const params = await client.readContract({
@@ -40,7 +40,7 @@ export async function readBlueMarket(
     blockNumber,
   });
   if (
-    params.loanToken !== loanToken ||
+    (loanToken !== undefined && params.loanToken !== loanToken) ||
     keccak256(encodeAbiParameters(paramsType, [params])) !== id
   )
     throw new Error(

@@ -9,7 +9,8 @@ import {
 } from "@/components/motion/tabs";
 import { readMorpho } from "./morpho-api";
 import { expiresIn, short } from "./market";
-import { assetLabel, rateLabel, fixedApr } from "./midnight-order";
+import { rateLabel } from "./book-depth";
+import { assetLabel, fixedApr } from "./midnight-order";
 import type { BlueMarket, MarketBook } from "./market-catalog";
 import type { Draft } from "./midnight-ticket";
 import { WAD } from "../../../packages/sdk/src/quote.ts";
@@ -66,13 +67,22 @@ export function MidnightAccount({
   const { address } = useAccount();
   const [view, setView] = useState("quotes");
   const offers = useQuery({
-    queryKey: ["midnight-offers", id, view === "mine" ? address : "all"],
+    queryKey: [
+      "midnight-offers",
+      pair?.chainId,
+      id,
+      view === "mine" ? address : "all",
+    ],
     queryFn:
       id && view === "mine" && address
         ? ({ signal }) =>
             rows<Offer>(
               "takeable-offers",
-              { maker: address, market_ids: id },
+              {
+                maker: address,
+                market_ids: id,
+                chain_ids: String(pair?.chainId),
+              },
               signal,
             )
         : id && view === "quotes"
@@ -93,13 +103,13 @@ export function MidnightAccount({
     retry: false,
   });
   const positions = useQuery({
-    queryKey: ["midnight-positions", id, address],
+    queryKey: ["midnight-positions", pair?.chainId, id, address],
     queryFn:
       address && id && view === "positions"
         ? ({ signal }) =>
             rows<Position>(
               `users/${address}/positions`,
-              { market_ids: id },
+              { market_ids: id, chain_ids: String(pair?.chainId) },
               signal,
             )
         : skipToken,

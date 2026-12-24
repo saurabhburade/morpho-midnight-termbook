@@ -9,6 +9,7 @@ export async function serveMorphoGraphql(
   request: IncomingMessage,
   response: ServerResponse,
   cache: MorphoGraphqlCache = morphoGraphqlCache,
+  chains?: number[],
 ) {
   response.setHeader("content-type", "application/json; charset=utf-8");
   response.setHeader("cache-control", "no-store");
@@ -20,9 +21,10 @@ export async function serveMorphoGraphql(
       if (size > 16_384) throw new RangeError("Request body exceeds 16 KiB");
       chunks.push(chunk);
     }
-    const result = await cache.read(
-      JSON.parse(Buffer.concat(chunks).toString("utf8")),
-    );
+    const payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (chains && !chains.includes(payload?.variables?.chain))
+      throw new RangeError("Chain is not configured");
+    const result = await cache.read(payload);
     response.setHeader("x-morpho-cache", result.cache);
     response.writeHead(200);
     response.end(JSON.stringify(result.payload));

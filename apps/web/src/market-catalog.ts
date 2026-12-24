@@ -1,7 +1,9 @@
+import type { Deployment } from "./market";
+import { markets, type DisplayMarket } from "./config/markets";
 import { formatUnits } from "viem";
 import { WAD } from "../../../packages/sdk/src/quote.ts";
 import { readMorpho, readMorphoPages } from "./morpho-api";
-import { BLUE_MARKETS_QUERY } from "../../../packages/sdk/src/morpho-graphql.ts";
+import { PRICE_MAX_AGE_SECONDS } from "./portfolio-prices";
 
 type CatalogMarket = {
   total_units?: string;
@@ -26,94 +28,100 @@ type ListedPair = {
   terms: MidnightTerm[];
 };
 
-export type BlueMarket = {
+type BlueAsset = DisplayMarket["loan"] & { price?: { usd: number | null } };
+export type BlueMarket = Omit<DisplayMarket, "loan" | "collateral" | "id"> & {
   id: string;
-  chainId: number;
+  productBook?: boolean;
   loanToken: string;
   collateralToken: string;
   lltv: string;
-  lltvWad: string;
-  tvlUsd: number | null;
   loan: BlueAsset;
   collateral: BlueAsset;
-};
-
-type BlueAsset = {
-  address: string;
-  symbol: string;
-  name: string;
-  decimals: number;
-  price?: { usd: number | null } | null;
-};
-type BlueRow = {
-  marketId: string;
-  listed: boolean;
-  loanAsset: BlueAsset;
-  collateralAsset: BlueAsset | null;
-  lltv: string;
-  state: {
-    liquidityAssetsUsd: number | null;
-    collateralAssetsUsd: number | null;
-  } | null;
 };
 
 const percent = new Intl.NumberFormat("en-US", {
   style: "percent",
   maximumFractionDigits: 3,
 });
+export function configuredMarkets(
+  chainId?: number,
+  entries = markets,
+): BlueMarket[] {
+  return entries
+    .filter((row) => chainId === undefined || row.chainId === chainId)
+    .map((row) => ({
+      ...row,
+      id: row.id.toLowerCase(),
+      loanToken: row.loan.address.toLowerCase(),
+      collateralToken: row.collateral.address.toLowerCase(),
+      lltv: percent.format(Number(formatUnits(BigInt(row.lltvWad), 18))),
+    }));
+}
 
-export async function listBlueMarkets(
-  chainId: number,
-  signal: AbortSignal,
-): Promise<BlueMarket[]> {
-  const markets: BlueMarket[] = [];
-  let skip = 0;
-  for (;;) {
-    const response = await fetch("/api/morpho/graphql", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        query: BLUE_MARKETS_QUERY,
-        variables: { chain: chainId, skip },
-      }),
-      signal,
-    });
-    if (!response.ok) throw new Error(`Morpho API returned ${response.status}`);
-    const result: {
-      data?: {
-        markets: { items: BlueRow[]; pageInfo: { countTotal: number } };
-      };
-      errors?: unknown[];
-    } = await response.json();
-    if (result.errors?.length || !result.data?.markets)
-      throw new Error("Couldn’t load Blue markets.");
-    const { items, pageInfo } = result.data.markets;
-    for (const row of items) {
-      // Idle markets have no collateral pair to trade.
-      if (row.listed !== true || !row.collateralAsset) continue;
-      const liquidity = row.state?.liquidityAssetsUsd;
-      const collateral = row.state?.collateralAssetsUsd;
-      markets.push({
-        id: row.marketId.toLowerCase(),
-        chainId,
-        loanToken: row.loanAsset.address.toLowerCase(),
-        collateralToken: row.collateralAsset.address.toLowerCase(),
-        loan: row.loanAsset,
-        collateral: row.collateralAsset,
-        lltvWad: row.lltv,
-        lltv: percent.format(Number(formatUnits(BigInt(row.lltv), 18))),
-        tvlUsd:
-          liquidity == null || collateral == null
-            ? null
-            : liquidity + collateral,
-      });
-    }
-    skip += items.length;
-    if (!items.length || skip >= pageInfo.countTotal) break;
+export function configuredToken(chainId?: number, address?: string) {
+  if (!chainId || !address) return;
+  const key = address.toLowerCase();
+  for (const row of markets) {
+    if (row.chainId !== chainId) continue;
+    if (row.loan.address.toLowerCase() === key) return row.loan;
+    if (row.collateral.address.toLowerCase() === key) return row.collateral;
   }
-  return markets.sort(
-    (a, b) => (b.tvlUsd ?? -1) - (a.tvlUsd ?? -1) || a.id.localeCompare(b.id),
+}
+
+// A listing can label an existing verified deployment, never authorize a new one.
+export function compatibleBook(pair: BlueMarket, d: Deployment) {
+  return (
+    d.canonicalChainId === pair.chainId &&
+    d.tradingMarketId.toLowerCase() === pair.id &&
+    d.loanToken.toLowerCase() === pair.loanToken &&
+    d.wrappedCollateral.toLowerCase() === pair.collateralToken &&
+    d.loanDecimals === pair.loan.decimals &&
+    d.collateralDecimals === pair.collateral.decimals &&
+    d.lltv === pair.lltvWad &&
+    d.oracle?.toLowerCase() === pair.oracle.toLowerCase()
   );
+}
+export function withProductBooks(rows: BlueMarket[], profiles: Deployment[]) {
+  return rows.map((pair) => ({
+    ...pair,
+    productBook: profiles.some((d) => compatibleBook(pair, d)),
+  }));
+}
+
+export async function readDisplayPrice(
+  chainId: number,
+  address: string,
+  signal: AbortSignal,
+) {
+  const { data } = await readMorpho<{
+    data: {
+      chain_id: number;
+      address: string;
+      price: number;
+      timestamp: string;
+    };
+  }>(`/tokens/${chainId}:${address}/price`, new URLSearchParams(), signal);
+  const age = Date.now() / 1000 - Number(data.timestamp);
+  if (
+    data.chain_id !== chainId ||
+    data.address.toLowerCase() !== address ||
+    !Number.isFinite(data.price) ||
+    data.price <= 0 ||
+    !Number.isFinite(age) ||
+    age < -60 ||
+    age > PRICE_MAX_AGE_SECONDS
+  )
+    throw Error("Invalid market price");
+  return data.price;
+}
+
+export async function readLiquidity(pair: BlueMarket, signal: AbortSignal) {
+  const { data } = await readMorpho<{ data: { market_liquidity: string } }>(
+    `/blue/markets/${pair.chainId}:${pair.id}/liquidity`,
+    new URLSearchParams(),
+    signal,
+  );
+  return formatUnits(BigInt(data.market_liquidity), pair.loan.decimals);
 }
 
 export function pairKey(
@@ -130,6 +138,7 @@ export function pickerMarkets(
   midnightOnly: boolean,
 ) {
   return blue.flatMap((pair) => {
+    if (pair.productBook) return [{ pair, market: undefined }];
     const market = midnight?.get(pairKey(pair));
     return midnightOnly && !market ? [] : [{ pair, market }];
   });
@@ -148,11 +157,17 @@ export type MarketBook = {
 };
 type Fill = { data: { seller_assets: string; take_units: string } };
 
-export async function listCatalogPairs(chainId: number, signal: AbortSignal) {
+export async function listCatalogPairs(
+  chainId: number,
+  signal: AbortSignal,
+  pair: Pick<BlueMarket, "loanToken" | "collateralToken">,
+) {
   const markets = await readMorphoPages<CatalogMarket>(
     "/midnight/markets",
     new URLSearchParams({
       chain_ids: String(chainId),
+      loan_assets: pair.loanToken,
+      collateral_assets: pair.collateralToken,
       active_only: "true",
       listed: "true",
       sort_by: "total_units",
@@ -240,7 +255,7 @@ export async function readLastFillPrice(marketId: string, signal: AbortSignal) {
 }
 
 export function marketPriceLabel(price: bigint | null | undefined) {
-  if (price == null) return "0.00";
+  if (price == null) return "—";
   // Keep enough precision to distinguish nearby ticks at low prices.
   const formatted = Number(formatUnits(price, 18));
   return formatted === 0 || Math.abs(formatted) >= 0.001

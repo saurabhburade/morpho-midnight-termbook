@@ -1,3 +1,4 @@
+import { canTrade } from "./base-trading";
 import { LendRateRow } from "./lend-rate-comparison";
 import { marketLendEstimate } from "./market-lend";
 import { useQuery } from "@tanstack/react-query";
@@ -36,6 +37,13 @@ import { RangeSlider } from "@/components/motion/range-slider";
 import { Badge } from "@/components/ui/badge";
 import { MotionButton as Button } from "@/components/ui/motion-button";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
   Tabs,
   TabsContent,
   TabsList,
@@ -45,17 +53,21 @@ import {
   type Book,
   type Deployment,
   type Funding,
+  type QuoteAction,
   type QuoteRow,
   type QuoteDraft,
   type Side,
   amount,
   apr,
-  aprLabel,
+  bookValue,
   capacity,
   compact,
   display,
   fillable,
   rollingMaturity,
+  liveChain,
+  crossingMatch,
+  type Match,
   networkName,
   short,
 } from "./market";
@@ -63,6 +75,8 @@ import { TradingMarket } from "./trading-market";
 import type { BlueMarket } from "./market-catalog";
 import { MarketLineChart } from "./market-line-chart";
 import { bookLevels } from "./order-book";
+
+type QuoteLevel = ReturnType<typeof bookLevels>[number];
 
 const fundingInfo = {
   blue: { title: "Morpho Blue", icon: Zap },
@@ -95,6 +109,8 @@ const LTV_BPS = 10_000n;
 function QuoteTicket({
   side,
   row,
+  level,
+  onSelectQuote,
   deployment,
   book,
   busy,
@@ -103,10 +119,13 @@ function QuoteTicket({
   tenorControl,
   blueMarket,
   tenor,
+  onConnect,
   onFill,
 }: {
   side: Side;
   row?: QuoteRow;
+  level?: QuoteLevel;
+  onSelectQuote: (id: Hex) => void;
   deployment: Deployment;
   book: Book | null;
   busy: string;
@@ -115,6 +134,7 @@ function QuoteTicket({
   tenorControl?: ReactNode;
   blueMarket: string;
   tenor: number;
+  onConnect: () => void;
   onFill: (input: FillInput) => void;
 }) {
   const borrowing = side === "borrow";
@@ -142,9 +162,7 @@ function QuoteTicket({
     ? borrowValue
     : lendEdit.scope === lendScope
       ? lendEdit.value
-      : lendCapacity > 0n
-        ? formatUnits(lendCapacity, deployment.loanDecimals)
-        : "";
+      : "";
   const setValue = (next: string) =>
     borrowing
       ? setBorrowValue(next)
@@ -215,8 +233,7 @@ function QuoteTicket({
   const insufficient = borrowing
     ? funds && posted > funds.collateral
     : funding.available !== undefined && entered > funding.available;
-  const liveWrite =
-    deployment.chainId === 31337 || deployment.chainId === 31338;
+  const liveWrite = canTrade(deployment);
   const warning = selfFill
     ? "This quote belongs to your wallet."
     : restricted
@@ -239,7 +256,7 @@ function QuoteTicket({
                   : borrowing && units > maxDebt
                     ? `Reduce the amount to keep health factor at least ${MIN_BORROW_HEALTH_FACTOR}.`
                     : !liveWrite
-                      ? "Use a local Anvil deployment to submit fills."
+                      ? "Trading disabled on this deployment."
                       : null;
   const actionable =
     !!row &&
@@ -251,19 +268,60 @@ function QuoteTicket({
     assets > 0n;
 
   const fixedApr = row ? apr(row) : null;
+  const quoteOptions = level?.entries.map(({ row: quote, size }) => ({
+    value: quote.id,
+    label: `${short(quote.maker)} · ${display(size, deployment.loanDecimals, true)} ${deployment.loanSymbol}`,
+  }));
   return (
     <div className={`panel ticket${borrowing ? " borrow-ticket" : ""}`}>
+      {row && quoteOptions && quoteOptions.length > 1 && (
+        <Select
+          items={quoteOptions}
+          value={row.id}
+          disabled={!!busy}
+          onValueChange={(id) => {
+            if (id) onSelectQuote(id);
+          }}
+        >
+          <SelectTrigger className="w-full" aria-label="Quote to fill">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {quoteOptions.map(({ value, label }) => (
+              <SelectItem key={value} value={value}>
+                {label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
       {borrowing ? (
         <>
           <div className="ticket-fields">
             <TicketAmount
               id="fill-collateral"
               label="Collateral"
+              labelAccessory={
+                account && funds ? (
+                  <span
+                    id="fill-collateral-balance"
+                    className="text-xs font-medium tabular-nums"
+                    title={`${formatUnits(funds.collateral, deployment.collateralDecimals)} ${deployment.collateralSymbol}`}
+                  >
+                    Balance:{" "}
+                    {bookValue(funds.collateral, deployment.collateralDecimals)}{" "}
+                    {deployment.collateralSymbol}
+                  </span>
+                ) : undefined
+              }
               symbol={deployment.collateralSymbol}
               chainId={deployment.canonicalChainId}
               address={deployment.wrappedCollateral}
               value={collateral}
               onChange={setCollateral}
+              describedBy={
+                account && funds ? "fill-collateral-balance" : undefined
+              }
             />
             <TicketAmount
               id="fill-borrow"
@@ -390,26 +448,32 @@ function QuoteTicket({
       {warning && row ? <InlineNotice>{warning}</InlineNotice> : null}
       <Button
         className="ticket-cta"
-        disabled={!actionable}
+        disabled={
+          !account && deployment.chainId === 8453 ? !!busy : !actionable
+        }
         onClick={() =>
-          row &&
-          onFill({
-            row,
-            units,
-            assets,
-            collateral: posted,
-            ...(!borrowing && funding.selection
-              ? { source: funding.selection }
-              : {}),
-          })
+          !account && deployment.chainId === 8453
+            ? onConnect()
+            : row &&
+              onFill({
+                row,
+                units,
+                assets,
+                collateral: posted,
+                ...(!borrowing && funding.selection
+                  ? { source: funding.selection }
+                  : {}),
+              })
         }
       >
         {busy ||
-          (!row
-            ? "No quotes for this tenor"
-            : account
-              ? "Review fill"
-              : "Connect wallet to fill")}
+          (!account && deployment.chainId === 8453
+            ? "Connect wallet"
+            : !row
+              ? "No quotes for this tenor"
+              : account
+                ? "Review fill"
+                : "Connect wallet to fill")}
       </Button>
     </div>
   );
@@ -418,8 +482,7 @@ function QuoteTicket({
 function BookLevels({
   title,
   side,
-  rows,
-  depth,
+  levels,
   selected,
   deployment,
   onSelect,
@@ -427,15 +490,13 @@ function BookLevels({
 }: {
   title: string;
   side: "bid" | "ask";
-  rows: QuoteRow[];
-  depth: number;
+  levels: QuoteLevel[];
   selected?: Hex;
   deployment: Deployment;
   onSelect: (row: QuoteRow) => void;
   showEmpty: boolean;
 }) {
   const levelsRef = useRef<HTMLFieldSetElement>(null);
-  const levels = bookLevels(rows, depth);
   const levelCount = levels.length;
   useLayoutEffect(() => {
     const panel = levelsRef.current;
@@ -449,39 +510,47 @@ function BookLevels({
       className={`book-levels level-${side}`}
       aria-label={title}
     >
-      {rows.length ? (
-        levels.map(({ row, size, total, apr }) => (
-          <button
-            type="button"
-            className="book-level"
-            key={row.id}
-            aria-label={`Select ${side === "ask" ? "lend" : "borrow"} at ${apr === null ? "unavailable APR" : `${apr.toFixed(2)}% APR`}, ${display(size, deployment.loanDecimals, true)} ${deployment.loanSymbol} from ${short(row.maker)}`}
-            aria-pressed={selected === row.id}
-            onClick={() => onSelect(row)}
-            style={
-              {
-                "--depth": largest
-                  ? `${Number((total * 100n) / largest)}%`
-                  : "0%",
-              } as CSSProperties
-            }
-            title={`Simple annualized return over the quote tenor, before fees · ${aprLabel(row)}% simple APR · ${fundingInfo[row.fundingSource].title} · ${short(row.maker)}`}
-          >
-            <strong>{apr === null ? "0.00%" : `${apr.toFixed(2)}%`}</strong>
-            <BookAmount
-              value={size}
-              decimals={deployment.loanDecimals}
-              description="Available principal at this quote"
-              fixed
-            />
-            <BookAmount
-              value={total}
-              decimals={deployment.loanDecimals}
-              description="Cumulative size from the highest APR on this side"
-              fixed
-            />
-          </button>
-        ))
+      {levels.length ? (
+        levels.map(({ label, size, total, entries }) => {
+          const firstQuote = entries[0].row;
+          const selectedQuote = entries.find(({ row }) => row.id === selected);
+          const description =
+            entries.length === 1
+              ? `${fundingInfo[firstQuote.fundingSource].title} · ${short(firstQuote.maker)}`
+              : `${entries.length} quotes`;
+          return (
+            <button
+              type="button"
+              className="book-level"
+              key={label}
+              aria-label={`Select ${side === "ask" ? "lend" : "borrow"} at ${entries[0].apr === null ? "unavailable APR" : `${label} APR`}, ${display(size, deployment.loanDecimals, true)} ${deployment.loanSymbol}, ${description}`}
+              aria-pressed={!!selectedQuote}
+              onClick={() => onSelect(selectedQuote?.row ?? firstQuote)}
+              style={
+                {
+                  "--depth": largest
+                    ? `${Number((total * 100n) / largest)}%`
+                    : "0%",
+                } as CSSProperties
+              }
+              title={`Simple annualized return over the quote tenor, before fees · ${label} simple APR · ${description}`}
+            >
+              <strong>{label}</strong>
+              <BookAmount
+                value={size}
+                decimals={deployment.loanDecimals}
+                description="Available principal at this APR"
+                fixed
+              />
+              <BookAmount
+                value={total}
+                decimals={deployment.loanDecimals}
+                description="Cumulative size from the highest APR on this side"
+                fixed
+              />
+            </button>
+          );
+        })
       ) : showEmpty ? (
         <p className="levels-empty">No active {title.toLowerCase()}</p>
       ) : null}
@@ -506,7 +575,7 @@ export function ManagedQuotes({
   loading: boolean;
   error: string;
   onConnect: () => void;
-  onAction: (row: QuoteRow, operation: "cancel" | "withdraw-blue") => void;
+  onAction: (row: QuoteRow, operation: QuoteAction) => void;
 }) {
   if (!connected)
     return (
@@ -551,6 +620,7 @@ export function MarketView({
   onRefresh,
   onCreate,
   onFill,
+  onMatch,
   positionsPanel,
   funds,
   onConnect,
@@ -569,12 +639,13 @@ export function MarketView({
   onRefresh: () => void;
   onCreate: (draft?: QuoteDraft) => void;
   onFill: (input: FillInput) => void;
+  onMatch: (match: Match) => void;
   positionsPanel: ReactNode;
   funds?: WalletFunds;
   onConnect: () => void;
-  onQuoteAction: (row: QuoteRow, operation: "cancel" | "withdraw-blue") => void;
+  onQuoteAction: (row: QuoteRow, operation: QuoteAction) => void;
 }) {
-  const [side, setSide] = useState<Side>("borrow");
+  const [side, setSide] = useState<Side>("lend");
   const [orderType, setOrderType] = useState<"limit" | "market">("market");
 
   const [chosen, setChosen] = useState<Hex>();
@@ -588,6 +659,8 @@ export function MarketView({
         : 0;
   bids.sort((a, b) => byPrice(b, a));
   asks.sort(byPrice);
+  const bidLevels = bookLevels(bids);
+  const askLevels = bookLevels(asks);
   const active = [...bids, ...asks];
   const ownQuotes = useQuery({
     queryKey: [
@@ -595,6 +668,7 @@ export function MarketView({
       deployment.chainId,
       deployment.id,
       account,
+      deployment.product,
       refreshKey,
     ],
     enabled: !!account,
@@ -605,7 +679,8 @@ export function MarketView({
     placeholderData: (previous, query) =>
       query?.queryKey[1] === deployment.chainId &&
       query.queryKey[2] === deployment.id &&
-      query.queryKey[3] === account
+      query.queryKey[3] === account &&
+      query.queryKey[4] === deployment.product
         ? previous
         : undefined,
     refetchInterval: 15_000,
@@ -614,6 +689,9 @@ export function MarketView({
   const mine = ownQuotes.data ?? [];
   const choices = side === "borrow" ? bids : asks;
   const selected = choices.find((quote) => quote.id === chosen) ?? choices[0];
+  const selectedLevel = (side === "borrow" ? bidLevels : askLevels).find(
+    ({ entries }) => entries.some(({ row }) => row.id === selected?.id),
+  );
   const bestBid = bids.find((quote) => quote.indicatedAprWad !== null);
   const bestAsk = asks.find((quote) => quote.indicatedAprWad !== null);
   const bestBorrowApr = bestBid ? apr(bestBid) : null;
@@ -641,9 +719,20 @@ export function MarketView({
 
   const supported = deployment.tenors.includes(tenor);
   const tenorControl = (
-    <TenorControl tenor={tenor} onChange={selectTenor} disabled={!!busy} />
+    <TenorControl
+      choices={liveChain(deployment.chainId) ? deployment.tenors : undefined}
+      tenor={tenor}
+      onChange={selectTenor}
+      disabled={!!busy}
+    />
   );
 
+  const readOnly = !canTrade(deployment);
+  const match =
+    !readOnly &&
+    deployment.chainId === 8453 &&
+    !bookStatus &&
+    crossingMatch(bids, asks);
   const accountPanel = (
     <Tabs
       variant="underline"
@@ -673,7 +762,7 @@ export function MarketView({
           rows={mine}
           deployment={deployment}
           connected={!!account}
-          busy={busy}
+          busy={readOnly ? "Read only" : busy}
           loading={!!account && ownQuotes.isPending}
           error={
             ownQuotes.isError
@@ -700,8 +789,7 @@ export function MarketView({
           <MarketLineChart deployment={deployment} tenor={tenor} />
         ) : (
           <div className="book-empty holdings-empty" role="status">
-            This tenor is unavailable on the fork. Use Limit to preview an
-            order.
+            This tenor is unavailable for this product.
           </div>
         )
       }
@@ -710,6 +798,11 @@ export function MarketView({
           <header className="terminal-section-heading book-heading">
             <div className="book-heading-summary">
               <h2 id="order-book-title">Loan Book</h2>
+              {match && (
+                <Button disabled={!!busy} onClick={() => onMatch(match)}>
+                  Match orders
+                </Button>
+              )}
               <div className="book-liquidity-legend">
                 <span className="book-side-label book-lend">
                   Lend liquidity
@@ -749,8 +842,7 @@ export function MarketView({
             <BookLevels
               side="ask"
               title="Lend liquidity"
-              rows={asks}
-              depth={50}
+              levels={askLevels.slice(0, 50)}
               selected={selected?.id}
               deployment={deployment}
               onSelect={selectQuote}
@@ -765,8 +857,7 @@ export function MarketView({
             <BookLevels
               side="bid"
               title="Borrow liquidity"
-              rows={bids}
-              depth={50}
+              levels={bidLevels.slice(0, 50)}
               selected={selected?.id}
               deployment={deployment}
               onSelect={selectQuote}
@@ -776,52 +867,64 @@ export function MarketView({
         </section>
       }
       forkTicket={
-        <OrderTicket
-          side={side}
-          setSide={(next) => {
-            setSide(next);
-            setChosen(undefined);
-          }}
-          orderType={orderType}
-          setOrderType={setOrderType}
-          busy={busy}
-        >
-          {orderType === "limit" ? (
-            <LimitTicket
-              book={book}
-              collateralBalance={funds?.collateral}
-              loanBalance={funds?.loan}
-              account={account}
-              blueMarket={selectedMarket.id}
-              side={side}
-              deployment={deployment}
-              tenor={tenor}
-              tenorControl={tenorControl}
-              busy={
-                busy ||
-                (loading && side === "borrow"
-                  ? "Loading collateral price…"
-                  : "")
-              }
-              onCreate={onCreate}
-            />
-          ) : (
-            <QuoteTicket
-              key={side}
-              blueMarket={selectedMarket.id}
-              tenor={tenor}
-              side={side}
-              row={selected}
-              tenorControl={tenorControl}
-              deployment={deployment}
-              book={book}
-              account={account}
-              funds={funds}
-              busy={busy || (loading ? "Refreshing book…" : "")}
-              onFill={onFill}
-            />
-          )}
-        </OrderTicket>
+        readOnly ? (
+          <div className="space-y-4 p-4">
+            <h2>{networkName(deployment.network)} TermProduct</h2>
+            {tenorControl}
+            <p>Read only · Trading disabled for this deployment.</p>
+          </div>
+        ) : (
+          <OrderTicket
+            side={side}
+            setSide={(next) => {
+              setSide(next);
+              setChosen(undefined);
+            }}
+            orderType={orderType}
+            setOrderType={setOrderType}
+            busy={busy}
+          >
+            {orderType === "limit" ? (
+              <LimitTicket
+                book={book}
+                collateralBalance={funds?.collateral}
+                loanBalance={funds?.loan}
+                account={account}
+                blueMarket={selectedMarket.id}
+                side={side}
+                deployment={deployment}
+                tenor={tenor}
+                tenorControl={tenorControl}
+                busy={
+                  busy ||
+                  (loading && side === "borrow"
+                    ? "Loading collateral price…"
+                    : "")
+                }
+                onConnect={onConnect}
+                onCreate={onCreate}
+              />
+            ) : (
+              <QuoteTicket
+                key={side}
+                blueMarket={selectedMarket.id}
+                tenor={tenor}
+                side={side}
+                row={selected}
+                level={selectedLevel}
+                onSelectQuote={setChosen}
+                tenorControl={tenorControl}
+                deployment={deployment}
+                book={book}
+                account={account}
+                funds={funds}
+                busy={busy || (loading ? "Refreshing book…" : "")}
+                onConnect={onConnect}
+                onFill={onFill}
+              />
+            )}
+          </OrderTicket>
+        )
       }
       forkFooter={accountPanel}
       forkLiquidity={

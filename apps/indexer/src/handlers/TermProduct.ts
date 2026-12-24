@@ -1,5 +1,5 @@
 import { indexer } from "envio";
-import { executionApy } from "../../../../packages/sdk/src/yield.ts";
+import { executionApy } from "../yield.ts";
 import {
   fillId,
   marketId,
@@ -55,13 +55,17 @@ indexer.onEvent(
 
     context.Product.set({
       id: product,
-      ...addTotals(previousProduct),
+      fillCount: (previousProduct?.fillCount ?? 0n) + 1n,
+      firstFillTimestamp: previousProduct?.firstFillTimestamp ?? timestamp,
+      lastFillTimestamp: timestamp,
       lastBlockNumber: blockNumber,
     });
     context.QuoteActivity.set({
       id: quote,
       product_id: product,
       digest: p.digest.toLowerCase(),
+      tradingMarketId: p.tradingMarketId.toLowerCase(),
+      policyHash: p.policyHash.toLowerCase(),
       group: p.group.toLowerCase(),
       maker,
       buy: p.buy,
@@ -85,6 +89,8 @@ indexer.onEvent(
       quote_id: quote,
       market_id: market,
       digest: p.digest.toLowerCase(),
+      tradingMarketId: p.tradingMarketId.toLowerCase(),
+      policyHash: p.policyHash.toLowerCase(),
       group: p.group.toLowerCase(),
       marketId: p.marketId.toLowerCase(),
       maker,

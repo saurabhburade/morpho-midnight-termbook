@@ -144,7 +144,6 @@ contract CollateralLockTest is TestBase {
     EscrowToken private token;
     EscrowToken private loan;
     EscrowCore private core;
-    bytes32 private template;
 
     function setUp() public {
         vm.chainId(1);
@@ -157,8 +156,8 @@ contract CollateralLockTest is TestBase {
         market.collateralParams[0].token = address(loan);
         market.collateralParams[1].token = address(token);
         core = new EscrowCore(market);
-        template = IdLib.toId(core.toMarket(bytes32(0)));
-        product = new TermProduct(IMidnight(address(core)), template, address(token), _tenors(), NO_BLUE_FACTORY);
+        _mockBlue(address(core), address(loan), address(token));
+        product = new TermProduct(IMidnight(address(core)), _tenors(), ETH_BLUE_FACTORY);
         token.mint(borrower, 400 ether);
         loan.mint(lender, 1_000_000e6);
         loan.mint(third, 1_000_000e6);
@@ -172,9 +171,59 @@ contract CollateralLockTest is TestBase {
         loan.approve(address(product), type(uint256).max);
     }
 
+    function testTwoPairsSameProductEscrowBidAskAndIsolation() public {
+        TermProduct.Quote memory first = _ask();
+        vm.prank(borrower);
+        product.lockQuoteCollateral(first);
+        _fill(first, lender, 1000e6, 0);
+        EscrowToken altLoan = new EscrowToken();
+        EscrowToken altCollateral = new EscrowToken();
+        _mockBlue(address(core), address(altLoan), address(altCollateral));
+        TermProduct.Quote memory ask = _quote(false);
+        ask.lockCollateral = true;
+        altCollateral.mint(borrower, 200 ether);
+        altLoan.mint(lender, 10000e6);
+        vm.startPrank(lender);
+        altLoan.approve(address(product), type(uint256).max);
+        altLoan.approve(address(core), type(uint256).max);
+        vm.stopPrank();
+        vm.startPrank(borrower);
+        altCollateral.approve(address(product), type(uint256).max);
+        product.lockQuoteCollateral(ask);
+        vm.stopPrank();
+        (bytes32 nativeId,,) = _fill(ask, lender, 1000e6, 0);
+        TermProduct.Quote memory bid = _quote(true);
+        _fill(bid, borrower, 1000e6, 1 ether);
+        _eq(core.debt(nativeId, borrower), 2000e6);
+        _eq(altCollateral.balanceOf(address(product)), 100 ether - 1 ether);
+        _eq(token.balanceOf(address(product)), 100 ether - 1 ether);
+        bytes memory bs = _signature(bid);
+        bytes memory sig = _signature(first);
+        vm.expectRevert(TermProduct.InvalidFill.selector);
+        product.matchQuotes(bid, bs, first, sig, 100e6);
+        vm.prank(borrower);
+        product.withdrawQuoteCollateral(ask, true);
+        _eq(altCollateral.balanceOf(address(product)), 0);
+        _eq(token.balanceOf(address(product)), 99 ether);
+    }
+
+    function testUnseenThirdPairNeedsNoNativeTemplateOrRegistration() public {
+        address xyz = address(new EscrowToken());
+        _mockBlue(address(core), address(loan), xyz);
+        bytes32 xyzId = tradingId;
+        vm.mockCallRevert(address(core), abi.encodeWithSignature("toMarket(bytes32)"), hex"dead");
+        Market memory m = product.marketAt(xyzId, 30 days, TIME);
+        require(m.loanToken == address(loan) && m.collateralParams.length == 1 && m.collateralParams[0].token == xyz);
+        _eq(m.maturity, TIME + 30 days);
+        _eq(m.rcfThreshold, 0);
+        _eq(m.collateralParams[0].liquidationCursor, 0.3e18);
+        vm.mockCall(address(core), abi.encodeCall(IMidnight.isLiquidationCursorEnabled, (0.3e18)), abi.encode(false));
+        vm.expectRevert(TermProduct.InvalidMarket.selector);
+        product.marketAt(xyzId, 30 days, TIME);
+    }
+
     function _ask() private view returns (TermProduct.Quote memory q) {
         q = _quote(false);
-        q.templateCommitment = template;
         q.lockCollateral = true;
     }
 
@@ -211,7 +260,7 @@ contract CollateralLockTest is TestBase {
         vm.expectRevert(TermProduct.InsufficientEscrow.selector);
         vm.prank(lender);
         product.fill(q, signature, _req(false, 10e6, 0));
-        _eq(product.wethPosted(product.quoteDigest(q)), 0);
+        _eq(product.collateralPosted(product.quoteDigest(q)), 0);
     }
 
     function testPartialManualFillUsesEscrowAfterWalletApprovalRevocation() public {
@@ -220,12 +269,12 @@ contract CollateralLockTest is TestBase {
         _detachWallet();
         (bytes32 id,,) = _fill(q, lender, 10e6, 0);
         _eq(product.collateralEscrow(digest), 100 ether - 1e16);
-        _eq(product.wethPosted(digest), 1e16);
-        _eq(core.collateral(id, borrower, 1), 1e16);
+        _eq(product.collateralPosted(digest), 1e16);
+        _eq(core.collateral(id, borrower, 0), 1e16);
         _eq(token.balanceOf(borrower), 0);
         _eq(token.balanceOf(address(product)), product.collateralEscrow(digest));
         _fill(q, third, 5e6, 0);
-        _eq(product.wethPosted(digest), 15e15);
+        _eq(product.collateralPosted(digest), 15e15);
         _eq(product.collateralEscrow(digest), 100 ether - 15e15);
     }
 
@@ -234,11 +283,10 @@ contract CollateralLockTest is TestBase {
         bytes32 digest = _lock(ask);
         _detachWallet();
         TermProduct.Quote memory bid = _quote(true);
-        bid.templateCommitment = template;
         bytes memory bs = _signature(bid);
         bytes memory asig = _signature(ask);
         product.matchQuotes(bid, bs, ask, asig, 25e6);
-        _eq(product.wethPosted(digest), 25e15);
+        _eq(product.collateralPosted(digest), 25e15);
         _eq(product.collateralEscrow(digest), 100 ether - 25e15);
     }
 
@@ -328,7 +376,7 @@ contract CollateralLockTest is TestBase {
         vm.prank(lender);
         product.fill(q, signature, _req(false, 10e6, 0));
         _eq(product.collateralEscrow(digest), 100 ether);
-        _eq(product.wethPosted(digest), 0);
+        _eq(product.collateralPosted(digest), 0);
         _eq(token.balanceOf(address(product)), 100 ether);
         _eq(token.balanceOf(address(core)), 0);
     }
@@ -378,8 +426,8 @@ contract CollateralLockTest is TestBase {
         _lock(q);
         q.buy = true;
         q.maker = lender;
-        q.wethPerUnitWad = 0;
-        q.maxWeth = 0;
+        q.collateralPerUnitWad = 0;
+        q.maxCollateral = 0;
         bytes memory signature = _signature(q);
         vm.expectRevert(TermProduct.InvalidCollateralLock.selector);
         product.validateQuote(q, signature);
@@ -393,22 +441,22 @@ contract CollateralLockTest is TestBase {
 
     function testFuzz_PartialFillAccountingConservesEscrow(uint64 seed) public {
         TermProduct.Quote memory q = _ask();
-        q.wethPerUnitWad += seed;
+        q.collateralPerUnitWad += seed;
         bytes32 digest = _lock(q);
         _detachWallet();
         uint256 posted;
         for (uint256 i; i < 5; ++i) {
             uint128 units = uint128(1 + (uint256(seed) >> (i * 8)) % 1_000_000);
-            uint256 amount = (uint256(units) * q.wethPerUnitWad + 1e18 - 1) / 1e18;
+            uint256 amount = (uint256(units) * q.collateralPerUnitWad + 1e18 - 1) / 1e18;
             posted += amount;
             _fill(q, lender, units, 0);
-            _eq(product.wethPosted(digest), posted);
-            _eq(product.collateralEscrow(digest) + posted, q.maxWeth);
+            _eq(product.collateralPosted(digest), posted);
+            _eq(product.collateralEscrow(digest) + posted, q.maxCollateral);
             _eq(token.balanceOf(address(product)), product.collateralEscrow(digest));
         }
         vm.prank(borrower);
         product.withdrawQuoteCollateral(q, true);
-        _eq(token.balanceOf(borrower) + posted, q.maxWeth);
+        _eq(token.balanceOf(borrower) + posted, q.maxCollateral);
         _eq(product.collateralEscrow(digest), 0);
     }
 
@@ -430,7 +478,7 @@ contract CollateralLockTest is TestBase {
         vm.expectRevert(TermProduct.ReentrancyGuardReentrantCall.selector);
         vm.prank(borrower);
         product.withdrawQuoteCollateral(q, true);
-        _eq(product.collateralEscrow(digest), q.maxWeth);
+        _eq(product.collateralEscrow(digest), q.maxCollateral);
         _eq(core.consumed(borrower, _group(q)), 0);
     }
 }

@@ -65,7 +65,7 @@ export function collateralDraft(
     !Number.isSafeInteger(bps) ||
     bps <= 0
   )
-    return { collateralPerUnitWad: 0n, maxWeth: "" };
+    return { collateralPerUnitWad: 0n, maxCollateral: "" };
   const thousand = 1000n * 10n ** BigInt(deployment.loanDecimals);
   const rate = collateralForDebt(thousand, price, bps);
   const perUnit = ceilDiv(rate * WAD, thousand);
@@ -84,6 +84,6 @@ export function collateralDraft(
         : cap === minimum
           ? perUnit
           : scaled,
-    maxWeth: formatUnits(cap, deployment.collateralDecimals),
+    maxCollateral: formatUnits(cap, deployment.collateralDecimals),
   };
 }

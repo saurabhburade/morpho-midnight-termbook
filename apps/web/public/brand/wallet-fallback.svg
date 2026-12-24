@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+  <title>Wallet</title>
+  <rect width="24" height="24" rx="12" fill="#EEF0FF"/>
+  <path d="M7 8.5h9a1.5 1.5 0 0 1 1.5 1.5v5a1.5 1.5 0 0 1-1.5 1.5H8A1.5 1.5 0 0 1 6.5 15v-5A1.5 1.5 0 0 1 8 8.5l6.5-2v2m3 3H14a1.5 1.5 0 0 0 0 3h3.5" stroke="#4B55AD" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

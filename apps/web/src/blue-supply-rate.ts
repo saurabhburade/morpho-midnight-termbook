@@ -34,12 +34,19 @@ type Profile = Pick<
   Deployment,
   "chainId" | "canonicalChainId" | "network" | "loanToken" | "wrappedCollateral"
 >;
-function checkParams(params: MarketParams, marketId: string, profile: Profile) {
+type BlueMarketProfile = Omit<Profile, "wrappedCollateral"> &
+  Partial<Pick<Profile, "wrappedCollateral">>;
+function checkParams(
+  params: MarketParams,
+  marketId: string,
+  profile: BlueMarketProfile,
+) {
   if (
     params.id.toLowerCase() !== marketId.toLowerCase() ||
     params.loanToken.toLowerCase() !== profile.loanToken.toLowerCase() ||
-    params.collateralToken.toLowerCase() !==
-      profile.wrappedCollateral.toLowerCase()
+    (profile.wrappedCollateral &&
+      params.collateralToken.toLowerCase() !==
+        profile.wrappedCollateral.toLowerCase())
   )
     throw new Error("Blue benchmark market mismatch");
 }
@@ -140,6 +147,33 @@ export async function readRpcSupplyRate(
   client: PublicClient,
   now = Date.now(),
 ): Promise<BlueSupplyRate> {
+  const { market, blockNumber, timestamp } = await readAccruedBlueMarket(
+    profile,
+    marketId,
+    client,
+    now,
+  );
+  return {
+    apr: blueSupplyApr(market),
+    source: "rpc",
+    chainId: profile.chainId,
+    marketId,
+    blockNumber: blockNumber.toString(),
+    timestamp: Number(timestamp),
+    observedAt: now,
+  };
+}
+
+export function blueSupplyApr(market: Market) {
+  return apr(market, market.lastUpdate);
+}
+
+export async function readAccruedBlueMarket(
+  profile: BlueMarketProfile,
+  marketId: string,
+  client: PublicClient,
+  now = Date.now(),
+) {
   if ((await client.getChainId()) !== profile.chainId)
     throw new Error("Blue benchmark chain mismatch");
   const block = await client.getBlock();
@@ -197,15 +231,11 @@ export async function readRpcSupplyRate(
   const market = new Market({ params, ...state, rateAtTarget });
   if (market.getAvgBorrowRate(block.timestamp) !== borrowRate)
     throw new Error("Unsupported or inconsistent Blue IRM");
-  const accrued = market.accrueInterest(block.timestamp);
   return {
-    apr: apr(accrued, block.timestamp),
-    source: "rpc",
-    chainId: profile.chainId,
-    marketId,
-    blockNumber: block.number.toString(),
-    timestamp: Number(block.timestamp),
-    observedAt: now,
+    blue,
+    market: market.accrueInterest(block.timestamp),
+    blockNumber: block.number,
+    timestamp: block.timestamp,
   };
 }
 

@@ -4,6 +4,7 @@ import { type ReactNode, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { formatUnits, type Address } from "viem";
 import { LendSourcePicker, useLendSource } from "./lend-source";
+import { InlineNotice } from "@/components/inline-notice";
 import { MotionButton as Button } from "@/components/ui/motion-button";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -16,7 +17,6 @@ import { Token } from "./token";
 import {
   type Book,
   amount,
-  bookValue,
   type Deployment,
   type QuoteDraft,
   type Side,
@@ -33,6 +33,17 @@ import {
 import { collateralDraft, quoteEstimate } from "./quote-estimate";
 import { TicketAmount } from "./order-ticket";
 
+const balanceFormat = new Intl.NumberFormat("en-US", {
+  maximumFractionDigits: 2,
+});
+
+function formatCollateralBalance(exact: string) {
+  if (!exact.startsWith("0."))
+    return balanceFormat.format(exact as `${number}`);
+  const fraction = exact.slice(2, 8).replace(/0+$/, "");
+  return fraction ? `0.${fraction}` : "<0.000001";
+}
+
 export function LimitTicket({
   side,
   book,
@@ -43,6 +54,7 @@ export function LimitTicket({
   tenor,
   tenorControl,
   busy,
+  onConnect,
   onCreate,
 }: {
   side: Side;
@@ -55,6 +67,7 @@ export function LimitTicket({
   tenor: number;
   tenorControl: ReactNode;
   busy: string;
+  onConnect: () => void;
   onCreate: (draft: QuoteDraft) => void;
 }) {
   const reducedMotion = useReducedMotion();
@@ -74,7 +87,7 @@ export function LimitTicket({
     funding.source === "wallet" ? newSalt : (funding.salt ?? newSalt);
   const quotable = funding.available;
   const fundingReady = !account || (funding.ready && !!funding.selection);
-  const [cap, setCap] = useState("10,000");
+  const [cap, setCap] = useState("");
   const [apr, setApr] = useState("5.25");
   const [expiry, setExpiry] = useState("24");
   const [customExpiry, setCustomExpiry] = useState("24");
@@ -107,7 +120,7 @@ export function LimitTicket({
   const suggested = borrowing
     ? collateralDraft({ cap, apr }, tenor, deployment, book)
     : null;
-  const collateral = customCollateral ?? suggested?.maxWeth ?? "";
+  const collateral = customCollateral ?? suggested?.maxCollateral ?? "";
   const health =
     borrowing && estimate && collateral
       ? borrowHealthFactor(
@@ -131,6 +144,8 @@ export function LimitTicket({
           ? `Insufficient unreserved ${deployment.collateralSymbol} collateral for this borrow quote.`
           : null
       : null;
+  const showCollateralFundingWarning = !!collateralFundingWarning && !busy;
+  const showCollateralHealthError = !!estimate && !collateralValid && !busy;
   const exceedsFunding =
     side === "lend" &&
     quotable !== undefined &&
@@ -147,6 +162,7 @@ export function LimitTicket({
       className="panel ticket limit-ticket"
       onSubmit={(event) => {
         event.preventDefault();
+        if (!account && deployment.chainId === 8453) return onConnect();
         if (valid && !busy)
           onCreate({
             buy: !borrowing,
@@ -157,7 +173,7 @@ export function LimitTicket({
               ? { salt, funding: funding.source, blueMarket }
               : {}),
             ...(borrowing
-              ? { maxWeth: collateral, lockCollateral: false }
+              ? { maxCollateral: collateral, lockCollateral: false }
               : {}),
           });
       }}
@@ -209,10 +225,16 @@ export function LimitTicket({
         />
       </Field>
       {borrowing && (
-        <Field>
+        <Field
+          data-invalid={
+            showCollateralFundingWarning ||
+            showCollateralHealthError ||
+            undefined
+          }
+        >
           <div className="flex flex-wrap items-center justify-between gap-x-2">
             <FieldLabel htmlFor="limit-collateral">Collateral</FieldLabel>
-            {collateralBalance !== undefined && (
+            {maxCollateral !== undefined && (
               <button
                 type="button"
                 className="-my-1 min-h-7 cursor-pointer text-xs font-medium tabular-nums hover:underline disabled:cursor-default disabled:opacity-50"
@@ -221,8 +243,7 @@ export function LimitTicket({
                 disabled={!!busy || collateralBalance === 0n}
                 onClick={() => setCustomCollateral(maxCollateral)}
               >
-                Balance:{" "}
-                {bookValue(collateralBalance, deployment.collateralDecimals)}
+                Balance: {formatCollateralBalance(maxCollateral)}
               </button>
             )}
           </div>
@@ -232,13 +253,23 @@ export function LimitTicket({
               inputMode="decimal"
               autoComplete="off"
               value={collateral}
+              placeholder="0.00"
               onChange={(event) => {
                 const value = event.target.value;
                 if (/^\d*(\.\d*)?$/.test(value)) setCustomCollateral(value);
               }}
               disabled={!!busy}
-              aria-invalid={!!estimate && !collateralValid}
-              aria-describedby="limit-health"
+              aria-invalid={
+                showCollateralFundingWarning || showCollateralHealthError
+              }
+              aria-describedby={[
+                "limit-health",
+                showCollateralFundingWarning &&
+                  "limit-collateral-funding-error",
+                showCollateralHealthError && "limit-collateral-health-error",
+              ]
+                .filter(Boolean)
+                .join(" ")}
               required
             />
             <InputGroupAddon align="inline-end">
@@ -251,17 +282,17 @@ export function LimitTicket({
               <span>{deployment.collateralSymbol}</span>
             </InputGroupAddon>
           </InputGroup>
-          {collateralFundingWarning && !busy && (
-            <div role="alert" className="text-sm text-destructive">
+          {showCollateralFundingWarning && (
+            <InlineNotice id="limit-collateral-funding-error" tone="error">
               {collateralFundingWarning}
-            </div>
+            </InlineNotice>
           )}
-          {estimate && !collateralValid && !busy && (
-            <div role="alert" className="text-sm text-destructive">
-              {suggested?.maxWeth
-                ? `Minimum ${suggested.maxWeth} ${deployment.collateralSymbol} for a health factor of ${MIN_BORROW_HEALTH_FACTOR}. Use up to ${deployment.collateralDecimals} decimal places.`
+          {showCollateralHealthError && (
+            <InlineNotice id="limit-collateral-health-error" tone="error">
+              {suggested?.maxCollateral
+                ? `Minimum ${suggested.maxCollateral} ${deployment.collateralSymbol} for a health factor of ${MIN_BORROW_HEALTH_FACTOR}. Use up to ${deployment.collateralDecimals} decimal places.`
                 : "Collateral estimate unavailable. Refresh the Loan Book."}
-            </div>
+            </InlineNotice>
           )}
         </Field>
       )}
@@ -367,15 +398,11 @@ export function LimitTicket({
               className="overflow-hidden"
             >
               <div className="pb-3.5">
-                <div
-                  id="limit-amount-error"
-                  role="alert"
-                  className="rounded-xl border border-destructive/20 bg-destructive/5 px-3 py-2 text-xs text-destructive"
-                >
+                <InlineNotice id="limit-amount-error" tone="error">
                   {amountTooSmall
                     ? `Amount is too small. Enter at least ${formatUnits(1n, deployment.loanDecimals)} ${deployment.loanSymbol}.`
                     : "Amount exceeds the selected source’s available funds. Reduce the amount or choose another source."}
-                </div>
+                </InlineNotice>
               </div>
             </motion.div>
           )}
@@ -383,9 +410,15 @@ export function LimitTicket({
         <Button
           type="submit"
           className="ticket-cta"
-          disabled={!valid || !!busy}
+          disabled={
+            (!valid && !!(account || deployment.chainId !== 8453)) || !!busy
+          }
         >
-          {supported ? "Review quote" : "Preview only on this fork"}
+          {!account && deployment.chainId === 8453
+            ? "Connect wallet"
+            : supported
+              ? "Review quote"
+              : "Preview only on this fork"}
         </Button>
       </div>
     </form>

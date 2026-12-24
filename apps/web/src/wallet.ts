@@ -1,3 +1,14 @@
+import { remember, type FundingAction } from "./base-adapters";
+import { formatUnits } from "viem";
+import {
+  canTrade,
+  baseReader,
+  guardedProvider,
+  verifyBase,
+  compatiblePosition,
+  checkSession,
+} from "./base-trading";
+import { marketId } from "../../../packages/sdk/src/chain.ts";
 import { readWalletFunding, collateralRequirement } from "./wallet-funding";
 import {
   type Address,
@@ -48,6 +59,7 @@ import {
 } from "../../../packages/sdk/src/quote.ts";
 import {
   type Deployment,
+  type QuoteAction,
   type QuoteInput,
   amount,
   networkName,
@@ -71,24 +83,31 @@ async function context(
   writing: boolean,
   step?: TransactionProgress,
 ) {
-  if (writing && deployment.chainId !== 31337 && deployment.chainId !== 31338)
-    throw new Error(
-      "Wallet transactions are available on the local Anvil fork.",
-    );
+  const live = deployment.chainId === 8453;
+  if ((writing || live) && !canTrade(deployment))
+    throw new Error("Trading disabled for this deployment.");
+  const session = { account, provider: source };
+  if (live && writing) await checkSession(session);
   const chain = defineChain({
     id: deployment.chainId,
     name: networkName(deployment.network),
     nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
-    rpcUrls: { default: { http: ["http://127.0.0.1:8545"] } },
+    rpcUrls: {
+      default: {
+        http: [live ? "https://mainnet.base.org" : "http://127.0.0.1:8545"],
+      },
+    },
   });
   const transport = custom(source);
-  const reader = createPublicClient({
-    chain,
-    transport,
-    batch: { multicall: READ_MULTICALL },
-  });
+  const reader = live
+    ? baseReader()
+    : createPublicClient({
+        chain,
+        transport,
+        batch: { multicall: READ_MULTICALL },
+      });
   if ((await reader.getChainId()) !== chain.id) {
-    if (!writing)
+    if (live || !writing)
       throw new Error(
         `Switch your wallet to chain ${chain.id} to read this position.`,
       );
@@ -97,13 +116,24 @@ async function context(
       params: [{ chainId: toHex(chain.id) }],
     });
   }
-  if (writing) {
+  if (live) await verifyBase(reader);
+  if (writing && !live) {
     const version = await reader.request({ method: "web3_clientVersion" });
     if (!version.toLowerCase().includes("anvil"))
       throw new Error("Connect your wallet to a local Anvil fork to transact.");
   }
   const verified = await readDeployment(reader, deployment);
   if (
+    (live &&
+      (verified.loanSymbol !== deployment.loanSymbol ||
+        verified.collateralSymbol !== deployment.collateralSymbol ||
+        verified.tenors.join(",") !== deployment.tenors.join(",") ||
+        verified.market.collateralParams[0].lltv.toString() !==
+          deployment.lltv ||
+        verified.market.collateralParams[0].oracle !== deployment.oracle)) ||
+    verified.tradingMarketId !== deployment.tradingMarketId ||
+    verified.wrapped !== deployment.wrappedCollateral ||
+    verified.wrappedIndex !== deployment.wrappedCollateralIndex ||
     verified.market.loanToken !== deployment.loanToken ||
     verified.loanDecimals !== deployment.loanDecimals ||
     verified.collateralDecimals !== deployment.collateralDecimals
@@ -111,7 +141,41 @@ async function context(
     throw new Error(
       "Market token metadata changed. Refresh before continuing.",
     );
-  const wallet = createWalletClient({ account, chain, transport });
+  let digest: Hex | undefined;
+  const wallet = createWalletClient({
+    account,
+    chain,
+    transport: live
+      ? custom(
+          guardedProvider(
+            session,
+            reader,
+            [
+              verified.product,
+              verified.core,
+              verified.blue,
+              verified.blueFactory,
+              verified.market.loanToken,
+              verified.wrapped,
+            ],
+            () => digest,
+          ),
+          { retryCount: 0 },
+        )
+      : transport,
+  });
+  const prepareSignature = async (quote: Quote) => {
+    if (!live) return;
+    digest = digestQuote(verified.chainId, verified.product, quote);
+    if (
+      (await reader.readContract({
+        ...productConfig(verified.product),
+        functionName: "quoteDigest",
+        args: [quote],
+      })) !== digest
+    )
+      throw new Error("Quote domain mismatch.");
+  };
   const completedSteps: CompletedTransactionStep[] = [];
   const confirm = async (hash: Hex, stepLabel?: string) => {
     step?.({
@@ -124,12 +188,15 @@ async function context(
     const receipt = await reader
       .waitForTransactionReceipt({
         hash,
-        pollingInterval: 400,
+        checkReplacement: !live,
+        pollingInterval: live ? 2000 : 400,
         timeout: 90_000,
       })
       .catch(() => {
         throw new ReceiptError(hash, false, stepLabel);
       });
+    if (live && receipt.transactionHash !== hash)
+      throw new ReceiptError(hash, false, stepLabel);
     if (receipt.status !== "success")
       throw new ReceiptError(receipt.transactionHash, true, stepLabel);
     if (stepLabel) {
@@ -163,12 +230,35 @@ async function context(
         ? BigInt(funding.reserved)
         : 0n;
     const required = uint(needed + reserve, 256);
+    if (
+      live &&
+      required >
+        (await reader.readContract({
+          ...call,
+          functionName: "balanceOf",
+          args: [account],
+        }))
+    )
+      throw new Error("Approval including reservations exceeds your balance.");
     const allowance = await reader.readContract({
       ...call,
       functionName: "allowance",
       args: [account, spender],
     });
     if (allowance < required) {
+      if (
+        live &&
+        reserve > 0n &&
+        !window.confirm(
+          "Approve " +
+            required +
+            " base units including " +
+            reserve +
+            " reserved for other quotes? Spender " +
+            spender,
+        )
+      )
+        throw new Error("Approval declined.");
       const stepLabel = `${token.toLowerCase() === verified.wrapped.toLowerCase() ? deployment.collateralSymbol : deployment.loanSymbol} approval`;
       step?.({
         phase: "approving",
@@ -210,7 +300,16 @@ async function context(
       );
     }
   };
-  return { reader, wallet, verified, confirm, approve, authorize, midnight };
+  return {
+    reader,
+    wallet,
+    verified,
+    confirm,
+    approve,
+    authorize,
+    midnight,
+    prepareSignature,
+  };
 }
 
 export async function publishQuote(
@@ -219,7 +318,9 @@ export async function publishQuote(
   input: QuoteInput,
   step: TransactionProgress,
 ) {
-  if (input.lockCollateral)
+  if (input.revolving && !input.directWallet)
+    throw new Error("Revolving bids require direct wallet funds.");
+  if (input.lockCollateral && (input.buy || deployment.chainId !== 8453))
     throw new Error("Collateral locking is not available yet.");
   const { account } = session;
   let cap = uint(amount(input.cap, deployment.loanDecimals), 128);
@@ -230,20 +331,36 @@ export async function publishQuote(
   if (!validQuoteExpiry(input.hours))
     throw new Error("Enter a valid quote expiry.");
   const apr = amount(input.apr, 16);
-  const blueMarket = input.buy
-    ? fixedHex(input.blueMarket, 32)
-    : NO_BLUE_MARKET;
-  if (input.buy && blueMarket === NO_BLUE_MARKET)
+  const blueMarket =
+    input.buy && !input.directWallet
+      ? fixedHex(input.blueMarket, 32)
+      : NO_BLUE_MARKET;
+  if (input.directWallet && (!input.buy || input.funding !== "wallet"))
+    throw new Error("Select wallet funding.");
+  if (
+    input.buy &&
+    !input.directWallet &&
+    (blueMarket === NO_BLUE_MARKET ||
+      (deployment.chainId === 8453 &&
+        blueMarket !== deployment.tradingMarketId))
+  )
     throw new Error("Enter a Morpho Blue market ID.");
   const wethCap = input.buy
     ? 0n
-    : uint(amount(input.maxWeth, deployment.collateralDecimals), 128);
+    : uint(amount(input.maxCollateral, deployment.collateralDecimals), 128);
   const wethRate = input.buy ? 0n : uint(input.collateralPerUnitWad, 128);
   if (!input.buy && (wethCap === 0n || wethRate === 0n))
     throw new Error("Enter a valid collateral amount.");
 
-  const { reader, wallet, verified, approve, authorize, confirm } =
-    await context(deployment, session, true, step);
+  const {
+    reader,
+    wallet,
+    verified,
+    approve,
+    authorize,
+    confirm,
+    prepareSignature,
+  } = await context(deployment, session, true, step);
   const salt = input.salt;
   const params =
     blueMarket !== NO_BLUE_MARKET
@@ -350,6 +467,7 @@ export async function publishQuote(
             "Deposit into the selected Blue market to earn variable interest while your limit order waits.",
           stepLabel: "Blue deposit",
         });
+        if (deployment.chainId === 8453) remember(deployment, account, salt);
         await confirm(await wallet.writeContract(supply), "Blue deposit");
         funding = await readBlueFunding(
           deployment.id,
@@ -376,6 +494,7 @@ export async function publishQuote(
   const terms = await previewMarketTerms(
     reader,
     deployment.product,
+    verified.tradingMarketId,
     input.tenor,
     block.timestamp,
     block.number,
@@ -391,18 +510,36 @@ export async function publishQuote(
     maxAssets: cap,
     continuousFeeCap: terms.continuousFee,
     allowedTaker: zeroAddress,
-    templateCommitment: verified.template,
+    tradingMarketId: verified.tradingMarketId,
+    policyHash: verified.policyHash,
     salt,
-    wethPerUnitWad: wethRate,
-    maxWeth: wethCap,
-    revolving: false,
-    lockCollateral: false,
+    collateralPerUnitWad: wethRate,
+    maxCollateral: wethCap,
+    revolving: !!input.revolving,
+    lockCollateral: !!input.lockCollateral,
     blueMarketId: blueMarket,
   };
   step({
     phase: "signing",
     detail: "Sign the quote’s EIP-712 message in your wallet.",
   });
+  await prepareSignature(quote);
+  if (deployment.chainId === 8453) remember(deployment, account, quote);
+  if (quote.lockCollateral) {
+    const { request: lock } = await reader.simulateContract({
+      ...productConfig(verified.product),
+      account,
+      functionName: "lockQuoteCollateral",
+      args: [quote],
+    });
+    step({
+      phase: "signing",
+      detail: "Lock the reviewed collateral before signing.",
+      stepLabel: "Lock collateral",
+    });
+    await confirm(await wallet.writeContract(lock), "Lock collateral");
+    step({ phase: "signing", detail: "Sign the escrow-backed quote." });
+  }
   const signature = await wallet.signTypedData(
     typedQuote(verified.chainId, verified.product, quote),
   );
@@ -410,10 +547,27 @@ export async function publishQuote(
     phase: "syncing",
     detail: "Publishing the signed quote and checking for matching orders.",
   });
-  return request<{ id: Hex; matching?: { hashes: Hex[]; failed: boolean } }>(
-    `/quotes?deployment=${encodeURIComponent(deployment.id)}`,
-    { body: { quote, signature } },
-  );
+  const expected = digestQuote(verified.chainId, verified.product, quote);
+  if (deployment.chainId === 8453) {
+    await checkSession(session);
+    if (
+      (await reader.readContract({
+        ...productConfig(verified.product),
+        functionName: "validateQuote",
+        args: [quote, signature],
+      })) !== expected
+    )
+      throw new Error("Invalid Base quote signature.");
+  }
+  const published = await request<{
+    id: Hex;
+    matching?: { hashes: Hex[]; failed: boolean };
+  }>(`/quotes?deployment=${encodeURIComponent(deployment.id)}`, {
+    body: { quote, signature },
+  });
+  if (deployment.chainId === 8453 && published.id !== expected)
+    throw new Error("Unexpected quote ID. Check My quotes before retrying.");
+  return published;
 }
 
 export async function fillQuote(
@@ -425,6 +579,10 @@ export async function fillQuote(
   collateral: bigint,
   step: TransactionProgress,
   source: LendSource = { type: "wallet" },
+  reviewed?: Pick<
+    import("./market").QuoteRow,
+    "buy" | "maker" | "tenor" | "tick"
+  >,
 ) {
   const { account } = session;
   const { reader, wallet, verified, confirm, approve, authorize } =
@@ -434,12 +592,50 @@ export async function fillQuote(
   );
   const { quote, signature } = parseSignedQuote(payload.signed);
   if (
+    (deployment.chainId === 8453 &&
+      (!reviewed ||
+        reviewed.maker !== quote.maker ||
+        reviewed.tick !== quote.tick ||
+        reviewed.buy !== quote.buy ||
+        reviewed.tenor !== quote.tenor)) ||
     payload.id !== id ||
+    quote.tradingMarketId !== verified.tradingMarketId ||
+    quote.policyHash !== verified.policyHash ||
     digestQuote(verified.chainId, verified.product, quote) !== id
   )
     throw new Error("Quote does not match the selected deployment.");
   if (quote.maker === account)
     throw new Error("Your wallet cannot fill its own quote.");
+  if (deployment.chainId === 8453) {
+    const product = productConfig(verified.product);
+    const [digest, status, block] = await Promise.all([
+      reader.readContract({
+        ...product,
+        functionName: "validateQuote",
+        args: [quote, signature],
+      }),
+      reader.readContract({
+        ...product,
+        functionName: "quoteStatus",
+        args: [quote],
+      }),
+      reader.getBlock(),
+    ]);
+    if (
+      digest !== id ||
+      status[4] ||
+      !status[3] ||
+      quote.start > block.timestamp ||
+      quote.expiry < block.timestamp ||
+      (quote.allowedTaker !== zeroAddress && quote.allowedTaker !== account) ||
+      units <= 0n ||
+      limit <= 0n ||
+      (quote.buy && collateral <= 0n)
+    )
+      throw new Error(
+        "Quote is unavailable. Refresh and review the order again.",
+      );
+  }
   if (source.type === "blue") {
     if (quote.buy)
       throw new Error("Blue funding is only available when lending.");
@@ -451,6 +647,21 @@ export async function fillQuote(
       source.salt,
     );
     const position = blueLendPosition(funding, source, limit);
+    if (
+      deployment.chainId === 8453 &&
+      (source.market !== verified.tradingMarketId ||
+        position.callback === zeroAddress ||
+        position.callback.toLowerCase() !==
+          (
+            await reader.readContract({
+              address: verified.blueFactory,
+              abi: blueFactoryAbi,
+              functionName: "callbackOf",
+              args: [account, source.salt],
+            })
+          ).toLowerCase())
+    )
+      throw new Error("Blue callback mismatch.");
     const params = await readBlueMarket(
       reader,
       verified.blue,
@@ -555,9 +766,30 @@ export async function readPosition(
 ): Promise<Position> {
   const { reader, verified } = await context(deployment, session, false);
   const block = await reader.getBlockNumber();
-  return position(reader, id, session.account, block, verified.core);
+  const current = await position(
+    reader,
+    id,
+    session.account,
+    block,
+    verified.core,
+  );
+  assertPosition(deployment, current, id);
+  return current;
 }
 
+function assertPosition(d: Deployment, current: Position, id: Hex) {
+  if (
+    d.chainId === 8453 &&
+    (!compatiblePosition(d, id, Number(current.market.maturity)) ||
+      marketId(current.market) !== id ||
+      !(
+        current.debt ||
+        current.credit ||
+        current.collateral.some((c) => c.assets)
+      ))
+  )
+    throw new Error("No compatible Midnight position for this account.");
+}
 export async function closePosition(
   deployment: Deployment,
   session: WalletSession,
@@ -570,6 +802,15 @@ export async function closePosition(
   const { reader, wallet, verified, approve, confirm, midnight } =
     await context(deployment, session, true, step);
   const current = await position(reader, id, account, undefined, verified.core);
+  assertPosition(deployment, current, id);
+  if (
+    deployment.chainId === 8453 &&
+    ((operation === "repay" && requestedAmount !== current.debt) ||
+      (operation === "redeem" && requestedAmount !== current.redeemable) ||
+      (operation === "withdraw" &&
+        requestedAmount !== current.collateral[0]?.assets))
+  )
+    throw new Error("Balances changed. Review this position again.");
   let hash: Hex;
   if (operation === "repay" || operation === "repay-partial") {
     if (!current.debt)
@@ -670,7 +911,7 @@ export async function manageQuote(
   deployment: Deployment,
   session: WalletSession,
   id: Hex,
-  operation: "cancel" | "withdraw-blue",
+  operation: QuoteAction,
   step: TransactionProgress,
 ) {
   const { account } = session;
@@ -685,56 +926,128 @@ export async function manageQuote(
   );
   const { quote } = parseSignedQuote(signed);
   if (
+    quote.tradingMarketId !== verified.tradingMarketId ||
+    quote.policyHash !== verified.policyHash ||
     digestQuote(verified.chainId, verified.product, quote) !== id ||
     quote.maker !== account
   )
     throw new Error("Only the maker can manage this quote.");
+  if (
+    operation !== "cancel" &&
+    (!quote.buy || quote.blueMarketId === NO_BLUE_MARKET)
+  )
+    throw new Error("This quote has no Morpho Blue funding.");
   const product = productConfig(verified.product);
-  const [, group, , remaining, cancelled] = await reader.readContract({
+  const block = operation === "cancel" ? undefined : await reader.getBlock();
+  const status = {
     ...product,
-    functionName: "quoteStatus",
+    functionName: "quoteStatus" as const,
     args: [quote],
+  } as const;
+  const [, group, , remaining, cancelled] = await reader.readContract({
+    ...status,
+    blockNumber: block?.number,
   });
-  if (operation === "cancel") {
-    if (cancelled || (!remaining && !quote.revolving))
-      throw new Error("This quote is already closed.");
-    if (quote.lockCollateral) {
-      const { request } = await reader.simulateContract({
-        ...product,
-        account,
-        functionName: "withdrawQuoteCollateral",
-        args: [quote, true],
-      });
-      step({
-        phase: "signing",
-        detail: "Cancel the quote and return unused collateral to your wallet.",
-      });
-      return (await confirm(await wallet.writeContract(request)))
-        .transactionHash;
-    }
+  const open =
+    !cancelled &&
+    (remaining > 0n || quote.revolving) &&
+    (!block || block.timestamp <= quote.expiry);
+  if (!open && operation === "cancel")
+    throw new Error("This quote is already closed.");
+  if (open && operation === "withdraw-blue")
+    throw new Error(
+      "Cancel the quote before withdrawing its Morpho Blue funding.",
+    );
+  if (operation === "cancel" && quote.lockCollateral) {
+    const { request } = await reader.simulateContract({
+      ...product,
+      account,
+      functionName: "withdrawQuoteCollateral",
+      args: [quote, true],
+    });
+    step({
+      phase: "signing",
+      detail: "Cancel the quote and return unused collateral to your wallet.",
+    });
+    return (await confirm(await wallet.writeContract(request))).transactionHash;
+  }
+  let minimumBlock = block?.number;
+  if (open) {
     const { request } = await reader.simulateContract({
       ...midnight,
       account,
       functionName: "setConsumed",
       args: [group, CANCELLATION, account],
     });
-    step({ phase: "signing", detail: "Confirm cancellation in your wallet." });
-    return (await confirm(await wallet.writeContract(request))).transactionHash;
-  }
-  if (quote.blueMarketId === NO_BLUE_MARKET)
-    throw new Error("This quote uses wallet funding.");
-  const block = await reader.getBlock();
-  if (!cancelled && remaining && block.timestamp <= quote.expiry)
-    throw new Error(
-      "Cancel the quote before withdrawing its Morpho Blue funding.",
+    const stepLabel =
+      operation === "cancel-and-withdraw" ? "Cancel quote" : undefined;
+    step({
+      phase: "signing",
+      detail: "Confirm cancellation in your wallet.",
+      stepLabel,
+    });
+    const receipt = await confirm(
+      await wallet.writeContract(request),
+      stepLabel,
     );
+    if (operation === "cancel") return receipt.transactionHash;
+    minimumBlock = receipt.blockNumber;
+    const [, , , , confirmedCancelled] = await reader.readContract({
+      ...status,
+      blockNumber: minimumBlock,
+    });
+    if (!confirmedCancelled)
+      throw new Error("Quote cancellation was not confirmed.");
+  }
+  return withdrawBlue(
+    deployment,
+    account,
+    quote.blueMarketId,
+    quote.salt,
+    quote.tenor,
+    { reader, wallet, verified, confirm },
+    step,
+    { minimumBlock },
+  );
+}
+async function withdrawBlue(
+  deployment: Deployment,
+  account: Address,
+  market: Hex,
+  salt: Hex,
+  tenor: number,
+  {
+    reader,
+    wallet,
+    verified,
+    confirm,
+  }: Pick<
+    Awaited<ReturnType<typeof context>>,
+    "reader" | "wallet" | "verified" | "confirm"
+  >,
+  step: TransactionProgress,
+  {
+    expectedCallback,
+    minimumBlock,
+  }: {
+    expectedCallback?: Address;
+    minimumBlock?: bigint;
+  } = {},
+) {
   const funding = await readBlueFunding(
     deployment.id,
     account,
-    quote.blueMarketId,
-    quote.tenor,
-    quote.salt,
+    market,
+    tenor,
+    salt,
   );
+  if (
+    minimumBlock !== undefined &&
+    BigInt(funding.snapshot.blockNumber) < minimumBlock
+  )
+    throw new Error(
+      "Blue funding is still catching up. Try the withdrawal again.",
+    );
   if (BigInt(funding.reserved) > 0n)
     throw new Error(
       "Cancel all open quotes sharing this Blue funding position before withdrawing.",
@@ -742,34 +1055,242 @@ export async function manageQuote(
   const params = await readBlueMarket(
     reader,
     verified.blue,
-    quote.blueMarketId,
+    market,
     verified.market.loanToken,
   );
   const callback = await reader.readContract({
     address: verified.blueFactory,
     abi: blueFactoryAbi,
     functionName: "callbackOf",
-    args: [account, quote.salt],
+    args: [account, salt],
   });
+  if (
+    callback === zeroAddress ||
+    (expectedCallback &&
+      callback.toLowerCase() !== expectedCallback.toLowerCase())
+  )
+    throw new Error("Blue funding account changed.");
   const blue = { address: verified.blue, abi: blueAbi } as const;
   const [shares] = await reader.readContract({
     ...blue,
     functionName: "position",
-    args: [quote.blueMarketId, callback],
+    args: [market, callback],
   });
   if (!shares)
     throw new Error(
       "There are no remaining Morpho Blue shares for this quote.",
     );
-  const { request: withdraw } = await reader.simulateContract({
+  const { request: withdraw, result } = await reader.simulateContract({
     ...blue,
     account,
     functionName: "withdraw",
     args: [params, 0n, shares, callback, account],
   });
+  if (
+    deployment.chainId === 8453 &&
+    !window.confirm(
+      "Withdraw all " +
+        shares +
+        " shares from " +
+        callback +
+        " to " +
+        account +
+        "? Estimated " +
+        formatUnits(result[0], deployment.loanDecimals) +
+        " " +
+        deployment.loanSymbol +
+        ".",
+    )
+  )
+    throw new Error("Withdrawal declined.");
   step({
     phase: "signing",
     detail: "Confirm the Morpho Blue withdrawal in your wallet.",
   });
   return (await confirm(await wallet.writeContract(withdraw))).transactionHash;
+}
+
+export async function matchQuotes(
+  deployment: Deployment,
+  session: WalletSession,
+  match: import("./market").Match,
+  step: TransactionProgress,
+) {
+  const { reader, verified, wallet, confirm } = await context(
+    deployment,
+    session,
+    true,
+    step,
+  );
+  const load = async (row: import("./market").QuoteRow) => {
+    const payload = await request<{ signed: unknown }>(
+      `/quotes/${row.id}?deployment=${encodeURIComponent(deployment.id)}`,
+    );
+    const signed = parseSignedQuote(payload.signed);
+    const q = signed.quote;
+    if (
+      q.tradingMarketId !== verified.tradingMarketId ||
+      q.policyHash !== verified.policyHash ||
+      q.maker !== row.maker ||
+      q.tick !== row.tick ||
+      q.tenor !== row.tenor ||
+      q.buy !== row.buy ||
+      digestQuote(verified.chainId, verified.product, q) !== row.id
+    )
+      throw new Error("Signed match changed. Refresh the book.");
+    return signed;
+  };
+  const [bid, ask] = await Promise.all([load(match.bid), load(match.ask)]);
+  const { request: tx, result } = await reader.simulateContract({
+    ...productConfig(verified.product),
+    account: session.account,
+    functionName: "matchQuotes",
+    args: [
+      bid.quote,
+      bid.signature,
+      ask.quote,
+      ask.signature,
+      uint(match.units, 128),
+    ],
+  });
+  if (result[1] !== match.buyerAssets || result[2] !== match.sellerAssets)
+    throw new Error("Match amounts changed. Review again.");
+  step({
+    phase: "signing",
+    detail: "Confirm settlement of both signed orders in your wallet.",
+  });
+  return (await confirm(await wallet.writeContract(tx))).transactionHash;
+}
+
+export async function manageFunding(
+  d: Deployment,
+  session: WalletSession,
+  action: FundingAction,
+  step: TransactionProgress,
+) {
+  if (d.chainId !== 8453) throw new Error("Base only");
+  const { account } = session;
+  const ctx = await context(d, session, true, step);
+  const { verified, midnight, wallet, reader, confirm } = ctx;
+  if (action.kind === "recover")
+    return withdrawBlue(
+      d,
+      account,
+      verified.tradingMarketId,
+      action.salt,
+      d.tenors[0],
+      ctx,
+      step,
+      { expectedCallback: action.callback },
+    );
+  if (action.kind === "revoke") {
+    if (
+      !(await reader.readContract({
+        ...midnight,
+        functionName: "isAuthorized",
+        args: [account, verified.product],
+      }))
+    )
+      throw new Error("Already revoked.");
+    step({ phase: "signing", detail: "Revoke this product on Midnight." });
+    return (
+      await confirm(
+        await wallet.writeContract({
+          ...midnight,
+          functionName: "setIsAuthorized",
+          args: [verified.product, false, account],
+        }),
+      )
+    ).transactionHash;
+  }
+  const q = action.quote;
+  const product = productConfig(verified.product);
+  if (
+    q.maker !== account ||
+    q.policyHash !== verified.policyHash ||
+    q.tradingMarketId !== verified.tradingMarketId
+  )
+    throw new Error("Quote scope mismatch.");
+  const [id, group, , remaining, cancelled] = await reader.readContract({
+    ...product,
+    functionName: "quoteStatus",
+    args: [q],
+  });
+  if (id !== digestQuote(8453, verified.product, q))
+    throw new Error("Digest mismatch.");
+  if (action.kind === "cancel-local") {
+    if (q.lockCollateral) {
+      const escrow = await reader.readContract({
+        ...product,
+        functionName: "collateralEscrow",
+        args: [id],
+      });
+      if (!escrow && cancelled) throw new Error("Escrow already released.");
+      const cancel =
+        !cancelled &&
+        remaining > 0n &&
+        (await reader.getBlock()).timestamp <= q.expiry;
+      step({
+        phase: "signing",
+        detail: "Return unused escrow and close this quote.",
+      });
+      return (
+        await confirm(
+          await wallet.writeContract({
+            ...product,
+            functionName: "withdrawQuoteCollateral",
+            args: [q, cancel],
+          }),
+        )
+      ).transactionHash;
+    }
+    if (cancelled) throw new Error("Already cancelled.");
+    step({ phase: "signing", detail: "Cancel the exact quote digest." });
+    return (
+      await confirm(
+        await wallet.writeContract({
+          ...midnight,
+          functionName: "setConsumed",
+          args: [group, CANCELLATION, account],
+        }),
+      )
+    ).transactionHash;
+  }
+  if (!q.revolving || cancelled) throw new Error("No active revolving quote.");
+  const pos = await position(
+    reader,
+    action.id,
+    account,
+    undefined,
+    verified.core,
+  );
+  assertPosition(d, pos, action.id);
+  const [, capacity] = await reader.readContract({
+    ...product,
+    functionName: "revolvingPositions",
+    args: [id, action.id],
+  });
+  const units = capacity < pos.redeemable ? capacity : pos.redeemable;
+  if (!units)
+    throw new Error("No redeemable units linked to this quote and position.");
+  const { request: tx, result } = await reader.simulateContract({
+    ...product,
+    account,
+    functionName: "redeemAndReplenish",
+    args: [q, action.id, units],
+  });
+  if (
+    !window.confirm(
+      "Redeem " +
+        formatUnits(units, d.loanDecimals) +
+        " " +
+        d.loanSymbol +
+        " and reopen " +
+        formatUnits(result, d.loanDecimals) +
+        " of signed principal until expiry?",
+    )
+  )
+    throw new Error("Replenishment declined.");
+  step({ phase: "signing", detail: "Redeem and reopen principal." });
+  return (await confirm(await wallet.writeContract(tx))).transactionHash;
 }

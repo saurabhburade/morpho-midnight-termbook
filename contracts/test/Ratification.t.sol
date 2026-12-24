@@ -140,21 +140,19 @@ contract RatificationFaultCore {
 
 contract RatificationTest is TestBase {
     RatificationFaultCore private core;
-    bytes32 private template;
 
     function setUp() public {
         vm.chainId(1);
         vm.warp(TIME);
         _actors();
         core = new RatificationFaultCore(_canonical());
-        template = IdLib.toId(core.toMarket(bytes32(0)));
-        product = new TermProduct(IMidnight(address(core)), template, WETH, _tenors(), NO_BLUE_FACTORY);
+        _mockBlue(address(core), USDC, WETH);
+        product = new TermProduct(IMidnight(address(core)), _tenors(), ETH_BLUE_FACTORY);
         vm.mockCall(USDC, abi.encodeWithSignature("balanceOf(address)"), abi.encode(uint256(0)));
     }
 
     function testActiveRatifierRejectsMutationsAndAcceptsExactOffer() public {
         TermProduct.Quote memory q = _quote(true);
-        q.templateCommitment = template;
         bytes memory signature = _signature(q);
         TermProduct.FillRequest memory request = _req(true, 40_000e6, 0);
 
@@ -181,7 +179,6 @@ contract RatificationTest is TestBase {
 
     function testActiveRatifierRejectsAnotherValidSignatureFromTheSameMaker() public {
         TermProduct.Quote memory replacement = _quote(true);
-        replacement.templateCommitment = template;
         replacement.salt = bytes32(uint256(2));
         bytes memory signature = _signature(replacement);
         _eq(product.validateQuote(replacement, signature), product.quoteDigest(replacement));
@@ -196,7 +193,6 @@ contract RatificationTest is TestBase {
 
     function _expectFault(bytes4 reason) private {
         TermProduct.Quote memory q = _quote(true);
-        q.templateCommitment = template;
         bytes memory signature = _signature(q);
         vm.expectRevert(reason);
         vm.prank(borrower);

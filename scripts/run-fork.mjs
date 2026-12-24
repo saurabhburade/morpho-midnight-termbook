@@ -1,3 +1,4 @@
+import { forkUpstream } from "../packages/sdk/src/chain-config.ts";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:net";
@@ -8,7 +9,6 @@ import {
   json,
   loopbackUrl,
   networks,
-  verifyUpstream,
 } from "../packages/sdk/src/index.ts";
 
 const [mode, network = "ethereum"] = process.argv.slice(2);
@@ -21,14 +21,7 @@ if (
   );
   process.exit(1);
 }
-const rpcVar = `${network.toUpperCase()}_ARCHIVE_RPC_URL`;
-const upstream = process.env[rpcVar];
-if (!upstream) {
-  console.error(
-    `${rpcVar} is required. Provide an archive RPC serving pinned block ${networks[network].blockNumber}.`,
-  );
-  process.exit(1);
-}
+const { url: upstream, verified } = await forkUpstream(network);
 
 function redact(value) {
   return String(value).replaceAll(upstream, "[archive RPC]");
@@ -71,10 +64,7 @@ async function freePort() {
 
 let anvil;
 try {
-  console.log(
-    "Upstream preflight",
-    json(await verifyUpstream(upstream, network)),
-  );
+  console.log("Upstream preflight", json(verified));
   if (["test", "gas", "gas-check"].includes(mode)) {
     const env = {
       FORK_RPC_URL: upstream,

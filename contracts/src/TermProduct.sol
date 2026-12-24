@@ -4,7 +4,7 @@ pragma solidity 0.8.34;
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {IERC20, SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
-import {IMidnight, Market, Offer} from "midnight/interfaces/IMidnight.sol";
+import {IMidnight, Market, Offer, CollateralParams} from "midnight/interfaces/IMidnight.sol";
 import {IRatifier} from "midnight/interfaces/IRatifier.sol";
 import {IdLib} from "midnight/libraries/IdLib.sol";
 import {TickLib, MAX_TICK} from "midnight/libraries/TickLib.sol";
@@ -19,11 +19,12 @@ contract TermProduct is IRatifier, EIP712 {
     /// @dev Times are in seconds. The inclusive window controls when a quote can fill.
     /// maxAssets caps raw loan assets paid on bids or received on asks. continuousFeeCap is WAD per second.
     /// A zero allowedTaker opens the quote to any eligible taker.
-    /// For asks, wethPerUnitWad is wei per raw debt unit scaled by 1e18 and rounded up when applied.
-    /// maxWeth caps cumulative collateral in wei. Both WETH fields are zero for bids.
+    /// For asks, collateralPerUnitWad is raw collateral per raw debt unit scaled by 1e18 and rounded up when applied.
+    /// maxCollateral caps cumulative collateral in raw units. Both collateral fields are zero for bids.
     /// A nonzero blueMarketId funds a bid via the maker's official Blue callback registered under salt.
     /// Revolving wallet bids can reuse redeemed principal during the signed window.
     struct Quote {
+        bytes32 tradingMarketId;
         address maker;
         bool buy;
         uint32 tenor;
@@ -33,17 +34,17 @@ contract TermProduct is IRatifier, EIP712 {
         uint128 maxAssets;
         uint32 continuousFeeCap;
         address allowedTaker;
-        bytes32 templateCommitment;
+        bytes32 policyHash;
         bytes32 salt;
-        uint128 wethPerUnitWad;
-        uint128 maxWeth;
+        uint128 collateralPerUnitWad;
+        uint128 maxCollateral;
         bytes32 blueMarketId;
         bool revolving;
         bool lockCollateral;
     }
 
     /// @dev assetLimit is the minimum bid proceeds or maximum ask payment, in raw loan-token units.
-    /// Bid collateral uses the template token index and raw token units. Both collateral fields are zero for asks.
+    /// Bid collateral uses the sole collateral index (zero) and raw token units. Both collateral fields are zero for asks.
     struct FillRequest {
         uint128 units;
         uint256 assetLimit;
@@ -67,7 +68,7 @@ contract TermProduct is IRatifier, EIP712 {
         uint256 sellerAssets;
     }
 
-    error InvalidTemplate();
+    error InvalidMarket();
     error InvalidTenor();
     error InvalidQuote();
     error InvalidBlueFunding();
@@ -99,6 +100,8 @@ contract TermProduct is IRatifier, EIP712 {
         bytes32 indexed digest,
         bytes32 indexed group,
         bytes32 indexed marketId,
+        bytes32 tradingMarketId,
+        bytes32 policyHash,
         address maker,
         address taker,
         bool buy,
@@ -110,22 +113,20 @@ contract TermProduct is IRatifier, EIP712 {
     );
 
     bytes32 public constant QUOTE_TYPEHASH = keccak256(
-        "Quote(address maker,bool buy,uint32 tenor,uint64 start,uint64 expiry,uint16 tick,uint128 maxAssets,uint32 continuousFeeCap,address allowedTaker,bytes32 templateCommitment,bytes32 salt,uint128 wethPerUnitWad,uint128 maxWeth,bytes32 blueMarketId,bool revolving,bool lockCollateral)"
+        "Quote(bytes32 tradingMarketId,address maker,bool buy,uint32 tenor,uint64 start,uint64 expiry,uint16 tick,uint128 maxAssets,uint32 continuousFeeCap,address allowedTaker,bytes32 policyHash,bytes32 salt,uint128 collateralPerUnitWad,uint128 maxCollateral,bytes32 blueMarketId,bool revolving,bool lockCollateral)"
     );
+    bytes32 public constant POLICY_HASH = keccak256("Blue.singleCollateral.cursor=300000000000000000.rcf=0.gates=0.v1");
     bytes32 public constant GROUP_NAMESPACE = keccak256("TermProduct.MidnightGroup.v1");
     uint128 public constant CANCELLATION = type(uint128).max;
 
     IMidnight public immutable core;
-    bytes32 public immutable templateCommitment;
-    address public immutable loanToken;
-    address public immutable weth;
+    MarketResolver public immutable resolver;
     IBlueBuyCallbackFactory public immutable blueFactory;
     IBlue public immutable blue;
-    uint256 private immutable wethIndex;
 
     mapping(uint32 tenor => bool allowed) public isTenorAllowed;
     uint32[] private enabledTenors;
-    mapping(bytes32 digest => uint128 posted) public wethPosted;
+    mapping(bytes32 digest => uint128 posted) public collateralPosted;
     mapping(bytes32 digest => uint256 assets) public collateralEscrow;
 
     event CollateralLocked(bytes32 indexed digest, address indexed maker, uint256 assets);
@@ -152,43 +153,15 @@ contract TermProduct is IRatifier, EIP712 {
         fillInProgress = false;
     }
 
-    /// @param expectedWeth Wrapped collateral for asks. It must appear in the template.
-    /// @param initialTenors A nonempty list of distinct, positive whole-day durations in seconds, up to 36,500 days.
-    constructor(
-        IMidnight midnight,
-        bytes32 templateId,
-        address expectedWeth,
-        uint32[] memory initialTenors,
-        IBlueBuyCallbackFactory factory
-    ) EIP712("Morpho Midnight Term Product", "3") {
-        Market memory template = midnight.toMarket(templateId);
-        require(
-            template.chainId != 0 && template.midnight == address(midnight) && IdLib.toId(template) == templateId
-                && expectedWeth != address(0) && expectedWeth != template.loanToken,
-            InvalidTemplate()
-        );
-        uint256 index = template.collateralParams.length;
-        for (uint256 i; i < template.collateralParams.length; ++i) {
-            if (template.collateralParams[i].token == expectedWeth) {
-                index = i;
-                break;
-            }
-        }
-        require(index < template.collateralParams.length, InvalidTemplate());
-
+    constructor(IMidnight midnight, uint32[] memory initialTenors, IBlueBuyCallbackFactory factory)
+        EIP712("Morpho Midnight Term Product", "4")
+    {
         core = midnight;
-        templateCommitment = templateId;
-        loanToken = template.loanToken;
-        weth = expectedWeth;
-        wethIndex = index;
         blueFactory = factory;
-        if (address(factory) != address(0)) {
-            require(factory.MIDNIGHT() == address(midnight), InvalidBlueFunding());
-            address blueAddress = factory.BLUE();
-            require(blueAddress.code.length != 0, InvalidBlueFunding());
-            blue = IBlue(blueAddress);
-        }
-
+        require(factory.MIDNIGHT() == address(midnight), InvalidBlueFunding());
+        blue = IBlue(factory.BLUE());
+        require(address(blue).code.length != 0, InvalidBlueFunding());
+        resolver = new MarketResolver(midnight, blue);
         require(initialTenors.length != 0, InvalidTenor());
         for (uint256 i; i < initialTenors.length; ++i) {
             uint32 tenor = initialTenors[i];
@@ -205,15 +178,13 @@ contract TermProduct is IRatifier, EIP712 {
         return enabledTenors;
     }
 
-    function canonicalMarket() public view returns (Market memory) {
-        // Midnight stores the market under an ID that commits to all fields and the originating chain.
-        return core.toMarket(templateCommitment);
-    }
-
-    /// @notice Derives a market with the current chain ID and the fill timestamp plus tenor as maturity.
-    function marketAt(uint32 tenor, uint256 executionTimestamp) public view returns (Market memory market) {
+    function marketAt(bytes32 tradingMarketId, uint32 tenor, uint256 executionTimestamp)
+        public
+        view
+        returns (Market memory market)
+    {
         require(isTenorAllowed[tenor], InvalidTenor());
-        market = canonicalMarket();
+        market = resolver.resolve(tradingMarketId);
         // Local forks can use an isolated execution and signing domain.
         market.chainId = block.chainid;
         market.maturity = executionTimestamp + tenor;
@@ -231,12 +202,12 @@ contract TermProduct is IRatifier, EIP712 {
     /// @notice Checks the static terms and EOA signature. Can be called outside the fill window.
     function validateQuote(Quote memory quote, bytes memory signature) public view returns (bytes32 digest) {
         digest = _validateQuoteTerms(quote);
-        (address signer, ECDSA.RecoverError error,) = ECDSA.tryRecover(digest, signature);
-        require(error == ECDSA.RecoverError.NoError && signer == quote.maker, InvalidSignature());
+        resolver.verify(digest, signature, quote.maker);
     }
 
     function _validateQuoteTerms(Quote memory quote) private view returns (bytes32 digest) {
-        require(quote.templateCommitment == templateCommitment, InvalidTemplate());
+        require(quote.policyHash == POLICY_HASH, InvalidMarket());
+        resolver.resolve(quote.tradingMarketId);
         require(isTenorAllowed[quote.tenor], InvalidTenor());
         require(quote.start <= quote.expiry && quote.expiry != 0, InvalidWindow());
         require(quote.tick <= MAX_TICK && TickLib.tickToPrice(quote.tick) != 0, InvalidTick());
@@ -247,8 +218,8 @@ contract TermProduct is IRatifier, EIP712 {
             quote.maker != address(0) && quote.allowedTaker != quote.maker && quote.maxAssets != 0
                 && quote.maxAssets < CANCELLATION
                 && (quote.buy
-                        ? quote.wethPerUnitWad == 0 && quote.maxWeth == 0
-                        : quote.wethPerUnitWad != 0 && quote.maxWeth != 0),
+                        ? quote.collateralPerUnitWad == 0 && quote.maxCollateral == 0
+                        : quote.collateralPerUnitWad != 0 && quote.maxCollateral != 0),
             InvalidQuote()
         );
         require(!quote.lockCollateral || !quote.buy, InvalidCollateralLock());
@@ -264,7 +235,7 @@ contract TermProduct is IRatifier, EIP712 {
     {
         bytes memory data;
         (callback, data) = _blueFunding(quote);
-        Market memory market = marketAt(quote.tenor, executionTimestamp);
+        Market memory market = marketAt(quote.tradingMarketId, quote.tenor, executionTimestamp);
         assets = IBlueBuyCallback(callback).buyerAssetsBound(IdLib.toId(market), market, quote.maker, data);
     }
 
@@ -277,11 +248,11 @@ contract TermProduct is IRatifier, EIP712 {
         require(block.timestamp <= quote.expiry, OutsideWindow());
         uint256 consumed = core.consumed(quote.maker, quoteGroup(digest));
         require(consumed < quote.maxAssets, BudgetExceeded());
-        uint256 required = quote.maxWeth - wethPosted[digest];
+        uint256 required = quote.maxCollateral - collateralPosted[digest];
         assets = required - collateralEscrow[digest];
         if (assets == 0) return 0;
         collateralEscrow[digest] = required;
-        _pull(IERC20(weth), quote.maker, assets);
+        _pull(IERC20(blue.idToMarketParams(quote.tradingMarketId).collateralToken), quote.maker, assets);
         emit CollateralLocked(digest, quote.maker, assets);
     }
 
@@ -299,14 +270,17 @@ contract TermProduct is IRatifier, EIP712 {
             // forge-lint: disable-next-line(block-timestamp)
             require(block.timestamp > quote.expiry || consumed >= quote.maxAssets, QuoteStillOpen());
         }
-        assets = _releaseCollateral(digest, quote.maker);
+        assets = _releaseCollateral(digest, quote.maker, quote.tradingMarketId);
     }
 
-    function _releaseCollateral(bytes32 digest, address maker) private returns (uint256 assets) {
+    function _releaseCollateral(bytes32 digest, address maker, bytes32 tradingMarketId)
+        private
+        returns (uint256 assets)
+    {
         assets = collateralEscrow[digest];
         if (assets == 0) return 0;
         delete collateralEscrow[digest];
-        IERC20 token = IERC20(weth);
+        IERC20 token = IERC20(blue.idToMarketParams(tradingMarketId).collateralToken);
         uint256 beforeBalance = token.balanceOf(address(this));
         uint256 makerBefore = token.balanceOf(maker);
         token.safeTransfer(maker, assets);
@@ -317,7 +291,7 @@ contract TermProduct is IRatifier, EIP712 {
         emit CollateralReleased(digest, maker, assets);
     }
 
-    /// @notice Reads the maker-side loan budget, cancellation status, and cumulative WETH posted in wei.
+    /// @notice Reads the maker-side loan budget, cancellation status, and cumulative collateral posted in raw units.
     function quoteStatus(Quote calldata quote)
         external
         view
@@ -332,7 +306,7 @@ contract TermProduct is IRatifier, EIP712 {
         // Match Midnight's inclusive execution window.
         // forge-lint: disable-next-line(block-timestamp)
         if (quote.revolving && block.timestamp > quote.expiry) remaining = 0;
-        posted = wethPosted[digest];
+        posted = collateralPosted[digest];
     }
 
     // Midnight consumption is monotonic. Raise the lifetime limit only by principal actually redeemed.
@@ -363,7 +337,7 @@ contract TermProduct is IRatifier, EIP712 {
         position.principal -= principal;
         restoredPrincipal[digest] += principal;
 
-        IERC20 token = IERC20(loanToken);
+        IERC20 token = IERC20(core.toMarket(marketId).loanToken);
         uint256 beforeBalance = token.balanceOf(msg.sender);
         core.withdraw(core.toMarket(marketId), units, msg.sender, msg.sender);
         require(token.balanceOf(msg.sender) == beforeBalance + units, TokenDelta());
@@ -372,8 +346,11 @@ contract TermProduct is IRatifier, EIP712 {
 
     /// @notice Previews Midnight pricing for a projected maturity.
     /// @dev Use eth_call. A mined call can initialize the projected market on Midnight.
-    function marketTerms(uint32 tenor, uint256 executionTimestamp) external returns (MarketTerms memory) {
-        Market memory market = marketAt(tenor, executionTimestamp);
+    function marketTerms(bytes32 tradingMarketId, uint32 tenor, uint256 executionTimestamp)
+        external
+        returns (MarketTerms memory)
+    {
+        Market memory market = marketAt(tradingMarketId, tenor, executionTimestamp);
         bytes32 id = IdLib.toId(market);
         uint8 spacing = core.tickSpacing(id);
         bool initialized = spacing != 0;
@@ -416,12 +393,16 @@ contract TermProduct is IRatifier, EIP712 {
         bytes calldata askSignature,
         uint128 units
     ) external nonReentrant returns (bytes32 id, uint256 buyerAssets, uint256 sellerAssets) {
-        require(bid.buy && !ask.buy && bid.tenor == ask.tenor && units != 0, InvalidFill());
+        require(
+            bid.tradingMarketId == ask.tradingMarketId && bid.policyHash == ask.policyHash && bid.buy && !ask.buy
+                && bid.tenor == ask.tenor && units != 0,
+            InvalidFill()
+        );
         bytes32 bidDigest = validateQuote(bid, bidSignature);
         bytes32 askDigest = validateQuote(ask, askSignature);
         _checkExecution(ask, bid.maker);
         _checkExecution(bid, ask.maker);
-        Market memory market = marketAt(bid.tenor, block.timestamp);
+        Market memory market = marketAt(bid.tradingMarketId, bid.tenor, block.timestamp);
         id = core.touchMarket(market);
         uint256 fee = core.settlementFee(id, bid.tenor);
         require(TickLib.tickToPrice(bid.tick) >= TickLib.tickToPrice(ask.tick) + fee, PriceBound());
@@ -440,7 +421,8 @@ contract TermProduct is IRatifier, EIP712 {
         // forge-lint: disable-next-line(unsafe-typecast)
         core.setConsumed(group, uint128(next), ask.maker);
         FillRequest memory request = FillRequest(units, amounts.sellerAssets, 0, 0);
-        _prepareCollateral(market, ask, askDigest, request, ask.maker);
+        // Reuse the validated ask slot for the matched bid, which checks it again.
+        request.collateralIndex = _prepareCollateral(market, ask, askDigest, request, ask.maker);
         (id, buyerAssets, sellerAssets) = _fill(bid, bidSignature, request, ask.maker, bidDigest);
         require(sellerAssets == amounts.sellerAssets, UnexpectedSettlement());
         emit AskMatched(askDigest, bidDigest, id, units, buyerAssets, sellerAssets);
@@ -485,18 +467,31 @@ contract TermProduct is IRatifier, EIP712 {
             position.principal += uint128(buyerAssets);
             position.units += request.units;
         }
+        _emitFill(quote, digest, id, taker, request.units, amounts);
+    }
+
+    function _emitFill(
+        Quote calldata quote,
+        bytes32 digest,
+        bytes32 id,
+        address taker,
+        uint128 units,
+        Settlement memory amounts
+    ) private {
         emit Filled(
             digest,
-            offer.group,
+            quoteGroup(digest),
             id,
+            quote.tradingMarketId,
+            quote.policyHash,
             quote.maker,
             taker,
             quote.buy,
             quote.tenor,
-            offer.market.maturity,
-            request.units,
-            buyerAssets,
-            sellerAssets
+            block.timestamp + quote.tenor,
+            units,
+            amounts.buyerAssets,
+            amounts.sellerAssets
         );
     }
 
@@ -528,7 +523,7 @@ contract TermProduct is IRatifier, EIP712 {
 
     function _offer(Quote memory quote, bytes32 digest) private view returns (Offer memory offer) {
         offer = Offer({
-            market: marketAt(quote.tenor, block.timestamp),
+            market: marketAt(quote.tradingMarketId, quote.tenor, block.timestamp),
             buy: quote.buy,
             maker: quote.maker,
             start: quote.start,
@@ -551,13 +546,7 @@ contract TermProduct is IRatifier, EIP712 {
         require(
             quote.buy && quote.blueMarketId != bytes32(0) && address(blueFactory) != address(0), InvalidBlueFunding()
         );
-        callback = blueFactory.callbackOf(quote.maker, quote.salt);
-        require(callback != address(0), InvalidBlueFunding());
-        BlueMarketParams memory params = blue.idToMarketParams(quote.blueMarketId);
-        require(
-            params.loanToken == loanToken && keccak256(abi.encode(params)) == quote.blueMarketId, InvalidBlueFunding()
-        );
-        data = abi.encode(params);
+        return resolver.funding(blueFactory, quote.tradingMarketId, quote.blueMarketId, quote.maker, quote.salt);
     }
 
     function _checkPositions(Offer memory offer, bytes32 id, address taker) private view {
@@ -587,20 +576,27 @@ contract TermProduct is IRatifier, EIP712 {
         bytes32 digest,
         FillRequest memory request,
         address seller
-    ) private {
+    ) private returns (uint8 slot) {
         uint256 index = request.collateralIndex;
         uint256 assets = request.collateralAssets;
         if (!quote.buy) {
             require(index == 0 && assets == 0, InvalidFill());
-            index = wethIndex;
-            assets = _ceilWad(uint256(request.units) * quote.wethPerUnitWad);
-            uint256 next = uint256(wethPosted[digest]) + assets;
-            require(next <= quote.maxWeth, CollateralBudgetExceeded());
+
+            assets = _ceilWad(uint256(request.units) * quote.collateralPerUnitWad);
+            uint256 next = uint256(collateralPosted[digest]) + assets;
+            require(next <= quote.maxCollateral, CollateralBudgetExceeded());
             // forge-lint: disable-next-line(unsafe-typecast)
-            wethPosted[digest] = uint128(next);
+            collateralPosted[digest] = uint128(next);
         }
-        require(index < market.collateralParams.length, InvalidFill());
-        if (assets == 0) return;
+        require(
+            index < market.collateralParams.length
+                && market.collateralParams[index].token == blue.idToMarketParams(quote.tradingMarketId).collateralToken,
+            InvalidFill()
+        );
+        require(index <= type(uint8).max, InvalidFill());
+        // forge-lint: disable-next-line(unsafe-typecast)
+        slot = uint8(index);
+        if (assets == 0) return slot;
         IERC20 token = IERC20(market.collateralParams[index].token);
         uint256 previous;
         if (quote.lockCollateral) {
@@ -633,7 +629,7 @@ contract TermProduct is IRatifier, EIP712 {
         Settlement memory expected,
         address taker
     ) private returns (uint256 buyerAssets, uint256 sellerAssets) {
-        IERC20 token = IERC20(loanToken);
+        IERC20 token = IERC20(offer.market.loanToken);
         address buyer = offer.buy ? offer.maker : taker;
         address seller = offer.buy ? taker : offer.maker;
         uint256 buyerBefore = token.balanceOf(buyer);
@@ -679,5 +675,53 @@ contract TermProduct is IRatifier, EIP712 {
 
     function _ceilWad(uint256 amount) private pure returns (uint256) {
         return amount == 0 ? 0 : (amount - 1) / WAD + 1;
+    }
+}
+
+/// Derive native terms from the canonical Blue tuple and one immutable policy.
+contract MarketResolver {
+    IMidnight private immutable core;
+    IBlue private immutable blue;
+
+    constructor(IMidnight midnight, IBlue morpho) {
+        core = midnight;
+        blue = morpho;
+    }
+
+    function resolve(bytes32 tradingMarketId) external view returns (Market memory market) {
+        BlueMarketParams memory params = blue.idToMarketParams(tradingMarketId);
+        require(
+            params.loanToken != address(0) && params.collateralToken != address(0) && params.loanToken.code.length > 0
+                && params.collateralToken.code.length > 0 && params.oracle.code.length > 0 && params.lltv > 0
+                && params.lltv < WAD && keccak256(abi.encode(params)) == tradingMarketId,
+            TermProduct.InvalidMarket()
+        );
+        require(core.isLltvEnabled(params.lltv) && core.isLiquidationCursorEnabled(0.3e18), TermProduct.InvalidMarket());
+        CollateralParams[] memory collateral = new CollateralParams[](1);
+        collateral[0] = CollateralParams(params.collateralToken, params.lltv, 0.3e18, params.oracle);
+        // No gates or dust exemption. Keep the health recovery close factor for every loan denomination.
+        market = Market(block.chainid, address(core), params.loanToken, collateral, 0, 0, address(0), address(0));
+    }
+
+    function verify(bytes32 digest, bytes memory signature, address maker) external pure {
+        (address signer, ECDSA.RecoverError error,) = ECDSA.tryRecover(digest, signature);
+        require(error == ECDSA.RecoverError.NoError && signer == maker, TermProduct.InvalidSignature());
+    }
+
+    function funding(
+        IBlueBuyCallbackFactory blueFactory,
+        bytes32 tradeId,
+        bytes32 fundingId,
+        address maker,
+        bytes32 salt
+    ) external view returns (address callback, bytes memory data) {
+        callback = blueFactory.callbackOf(maker, salt);
+        require(callback != address(0), TermProduct.InvalidBlueFunding());
+        BlueMarketParams memory params = blue.idToMarketParams(fundingId);
+        require(
+            params.loanToken == blue.idToMarketParams(tradeId).loanToken && keccak256(abi.encode(params)) == fundingId,
+            TermProduct.InvalidBlueFunding()
+        );
+        data = abi.encode(params);
     }
 }

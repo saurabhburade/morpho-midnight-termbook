@@ -1,12 +1,16 @@
+import { useRef } from "react";
 import { Select } from "@base-ui/react/select";
 import { Check, ChevronDown } from "lucide-react";
 import { type Deployment, networkName } from "./market";
+import { networkIcons } from "./network-icons";
 
 function NetworkMark({ network }: { network: Deployment["network"] }) {
-  return network === "ethereum" ? (
-    <img className="network-mark" src="/tokens/ethereum.svg" alt="" />
-  ) : (
-    <span className="network-mark base" aria-hidden="true" />
+  return (
+    <img
+      className={network === "base" ? "network-mark base" : "network-mark"}
+      src={networkIcons[network]}
+      alt=""
+    />
   );
 }
 
@@ -16,32 +20,59 @@ export function NetworkSelector({
   disabled,
   onChange,
 }: {
-  deployment: Deployment;
-  profiles: Deployment[];
+  deployment?: Pick<Deployment, "network" | "chainId">;
+  profiles: Pick<Deployment, "network" | "chainId" | "id">[];
   disabled: boolean;
   onChange: (id: string) => void;
 }) {
-  const local = deployment.chainId === 31337 || deployment.chainId === 31338;
+  // A route change remounts the header. Leave the popup mounted through its exit.
+  const next = useRef<string | null>(null);
+  const open = useRef(false);
+  const local = deployment?.chainId === 31337 || deployment?.chainId === 31338;
   const chains = Array.from(
     new Map(profiles.map((profile) => [profile.chainId, profile])).values(),
   );
   return (
     <Select.Root
-      value={String(deployment.chainId)}
+      value={deployment ? String(deployment.chainId) : null}
       disabled={disabled}
+      onOpenChange={(visible) => {
+        open.current = visible;
+        if (visible) next.current = null;
+      }}
+      onOpenChangeComplete={(visible) => {
+        if (visible || !next.current) return;
+        const id = next.current;
+        next.current = null;
+        onChange(id);
+        requestAnimationFrame(() =>
+          document
+            .querySelector<HTMLButtonElement>("button.network-picker")
+            ?.focus({ preventScroll: true }),
+        );
+      }}
       onValueChange={(value) => {
-        if (!value || value === String(deployment.chainId)) return;
+        if (!value || value === String(deployment?.chainId)) return;
         const profile = chains.find((chain) => String(chain.chainId) === value);
-        if (profile) onChange(profile.id);
+        if (!profile) return;
+        if (open.current) next.current = profile.id;
+        else onChange(profile.id);
       }}
     >
-      <Select.Trigger className="network-picker" aria-label="Select network">
-        <NetworkMark network={deployment.network} />
+      <Select.Trigger
+        className="network-picker"
+        aria-label={
+          deployment
+            ? "Select network, " + networkName(deployment.network)
+            : "Select network"
+        }
+      >
+        {deployment && <NetworkMark network={deployment.network} />}
         <Select.Value className="network-name">
-          {networkName(deployment.network)}
+          {deployment ? networkName(deployment.network) : "Choose network"}
           {local ? " · Anvil fork" : ""}
         </Select.Value>
-        <Select.Icon>
+        <Select.Icon data-slot="select-trigger-icon">
           <ChevronDown size={13} aria-hidden="true" />
         </Select.Icon>
       </Select.Trigger>

@@ -42,15 +42,25 @@ describe("order book amounts", () => {
     ).toBe(100000000n);
   });
 
-  it("accumulates principal in display order", () => {
-    const levels = bookLevels([
-      quote,
-      { ...quote, estimatedUnits: "4000000000" },
-    ]);
-    expect(levels.map(({ total }) => total)).toEqual([
-      1000000000n,
-      3000000000n,
-    ]);
+  it("sums principal at the same displayed APR and keeps the underlying quotes", () => {
+    const first = {
+      ...quote,
+      unitPrice: "950120000000000000",
+      estimatedUnits: "2000000",
+    };
+    const second = {
+      ...quote,
+      unitPrice: "950110000000000000",
+      estimatedUnits: "1800000",
+    };
+    const levels = bookLevels([first, second]);
+    expect(levels).toHaveLength(1);
+    expect(levels[0]).toMatchObject({
+      label: "5.25%",
+      size: 1900000n,
+      total: 1900000n,
+      entries: [{ row: second }, { row: first }],
+    });
     expect(bookLevels([])).toEqual([]);
   });
 });
@@ -64,12 +74,12 @@ describe("order book display order", () => {
 
   it("shows the highest bid APR first and accumulates sizes in display order", () => {
     const levels = bookLevels(bids);
-    expect(levels.map(({ row }) => row.unitPrice)).toEqual([
+    expect(levels.map(({ entries }) => entries[0].row.unitPrice)).toEqual([
       "970000000000000000",
       "980000000000000000",
       "990000000000000000",
     ]);
-    expect(levels.map(({ apr }) => apr)).toEqual([
+    expect(levels.map(({ entries }) => entries[0].apr)).toEqual([
       expect.closeTo((1 / 0.97 - 1) * 100, 10),
       expect.closeTo((1 / 0.98 - 1) * 100, 10),
       expect.closeTo((1 / 0.99 - 1) * 100, 10),
@@ -80,13 +90,6 @@ describe("order book display order", () => {
       levels[0].size + levels[1].size + levels[2].size,
     ]);
     expect(bids[0].unitPrice).toBe("990000000000000000");
-  });
-
-  it("applies the visible depth after sorting bids", () => {
-    expect(bookLevels(bids, 2).map(({ row }) => row.unitPrice)).toEqual([
-      "970000000000000000",
-      "980000000000000000",
-    ]);
   });
 });
 

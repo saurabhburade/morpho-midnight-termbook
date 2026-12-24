@@ -83,7 +83,7 @@ export async function walletReservations(
           blockNumber: at.blockNumber,
         });
       if (cancelled || !remaining) continue;
-      const amount = q.buy ? remaining : q.maxWeth - posted;
+      const amount = q.buy ? remaining : q.maxCollateral - posted;
       balanceReserved += amount;
       if (same(spenderOf(source, q.buy), spender)) reserved += amount;
     }
