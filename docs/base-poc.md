@@ -149,7 +149,14 @@ Token prices, available Blue liquidity in loan tokens and reference Midnight pri
 
 Use the [web environment example](../apps/web/.env.example) for public build values. With a separate Fly backend, set `VITE_BOOK_URL` to the Fly HTTPS origin at build time, without an API path. Leave it unset when the frontend serves `/api` from the same origin, as the local Vite proxy does. To enable Reown AppKit for wallet connections, set the public `VITE_WALLETCONNECT_PROJECT_ID` and allow the frontend origin in Reown. Keep API keys and Turso credentials on the server.
 
-Use the repository root and `vercel.json` for the build, output and SPA rewrites. Alternatively build with the pinned versions locally and serve `apps/web/dist` on a static host with fallback to `index.html` for market and portfolio routes. Set `WEB_ORIGIN` on Fly to the corresponding frontend origin. Preview domains require their own configuration.
+Vercel uses the configuration in the project's Root Directory. Keep **Include source files outside of the Root Directory** enabled when using `apps/web` because the build imports shared code from the workspace.
+
+| Vercel Root Directory | Configuration                            | Build command    | Output directory |
+| --------------------- | ---------------------------------------- | ---------------- | ---------------- |
+| Repository root       | [`vercel.json`](../vercel.json)          | `pnpm build:web` | `apps/web/dist`  |
+| `apps/web`            | [`vercel.json`](../apps/web/vercel.json) | `pnpm run build` | `dist`           |
+
+For other static hosts, build with the pinned versions and serve `apps/web/dist` with fallback to `index.html` for market and portfolio routes. Set `WEB_ORIGIN` on Fly to the corresponding frontend origin. Preview domains require their own configuration.
 
 ```sh
 export API="https://$APP.fly.dev"
