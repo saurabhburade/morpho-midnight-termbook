@@ -13,31 +13,31 @@ pnpm gas:receipt:check
 
 ## Whole-transaction receipts
 
-The measurements use the EIP-712 version 2 product with wallet and Blue bid funding on the pinned Ethereum fork. They set the CI baseline with a 3% tolerance.
+The measurements use the EIP-712 version 4 product with wallet and Blue bid funding on the pinned Ethereum fork. They set the CI baseline with a 3% tolerance.
 
 The table uses mined receipt `gasUsed`, including transaction intrinsic gas and refunds. Calldata bytes are the byte length of the transaction input. The deployment input includes constructor arguments. Setup authorizations and approvals are separate transactions. Signed quote creation and HTTP publication each use zero onchain gas.
 
 | Operation                                  |  Gas used | Input bytes |
 | ------------------------------------------ | --------: | ----------: |
-| Deployment                                 | 4,151,202 |      21,824 |
+| Deployment                                 | 6,034,547 |      29,398 |
 | Product authorization, representative      |    47,730 |         100 |
 | USDC approval to core                      |    55,558 |          68 |
 | WETH approval to product                   |    46,064 |          68 |
 | USDC approval to product                   |    55,570 |          68 |
-| Ask, first partial and new maturity        |   710,039 |         740 |
-| Wallet bid, first partial and new maturity |   640,613 |         740 |
-| Wallet bid, later partial and new maturity |   640,613 |         740 |
-| Blue supply                                |   116,867 |         324 |
-| Blue bid, first partial and new maturity   |   740,496 |         740 |
-| Cancel native group                        |    31,428 |         100 |
+| Ask, first partial and new maturity        |   721,670 |         836 |
+| Wallet bid, first partial and new maturity |   652,297 |         836 |
+| Wallet bid, later partial and new maturity |   652,297 |         836 |
+| Blue supply                                |   116,879 |         324 |
+| Blue bid, first partial and new maturity   |   745,644 |         836 |
+| Cancel quote                               |    31,416 |         100 |
 | Withdraw remaining Blue supply             |    96,927 |         292 |
-| Repay at maturity                          |    92,171 |         740 |
-| Redeem credit                              |    77,639 |         676 |
-| Withdraw collateral                        |    54,634 |         708 |
-| Post-maturity liquidation                  |   165,395 |         868 |
-| Reverted price-bound fill                  |   278,553 |         740 |
+| Repay at maturity                          |    90,275 |         612 |
+| Redeem credit                              |    75,743 |         548 |
+| Withdraw collateral                        |    52,726 |         580 |
+| Post-maturity liquidation                  |   163,486 |         740 |
+| Reverted price-bound fill                  |   281,617 |         836 |
 
-The Blue-funded replay separately measures a 2,000-unit partial bid fill at 740,496 gas. The supply measurement excludes callback creation and token approval.
+The Blue-funded replay separately measures a 2,000-unit partial bid fill at 745,644 gas. The supply measurement excludes callback creation and token approval.
 
 ## Native comparison
 
@@ -45,15 +45,15 @@ Each row starts from the same Anvil snapshot, uses the same planned execution ti
 
 | Scenario                            | Product fill | Native supply | Native take | Native total | Product gas above native | Input bytes (product / supply / take) |
 | ----------------------------------- | -----------: | ------------: | ----------: | -----------: | -----------------------: | ------------------------------------: |
-| bid first maturity full             |      645,341 |       317,120 |     254,142 |      571,262 |                   74,079 |                      740 / 676 / 1476 |
-| bid preinitialized maturity partial |      454,483 |       126,261 |     254,154 |      380,415 |                   74,068 |                      740 / 676 / 1476 |
-| ask first maturity full             |      692,915 |       317,120 |     254,328 |      571,448 |                  121,467 |                      740 / 676 / 1476 |
-| ask preinitialized maturity partial |      502,045 |       126,261 |     254,340 |      380,601 |                  121,444 |                      740 / 676 / 1476 |
+| bid first maturity full             |      657,037 |       284,934 |     250,864 |      535,798 |                  121,239 |                      836 / 548 / 1348 |
+| bid preinitialized maturity partial |      500,445 |       124,354 |     250,876 |      375,230 |                  125,215 |                      836 / 548 / 1348 |
+| ask first maturity full             |      704,534 |       284,934 |     251,050 |      535,984 |                  168,550 |                      836 / 548 / 1348 |
+| ask preinitialized maturity partial |      547,954 |       124,354 |     251,062 |      375,416 |                  172,538 |                      836 / 548 / 1348 |
 
 The full receipt baseline records each setup, settlement, comparison and revert. Native ratifier provenance comes from the verified Ethereum deployment. [Receipt baseline](../fixtures/receipt-gas.json) · [SetterRatifier verified source](https://sourcify.dev/server/v2/contract/1/0xb72c416382c8A6399D0765CebfB032F040B00B3c?fields=abi,sources)
 
 ## Forge measurements and regression policy
 
-Forge `.gas-snapshot` records whole unit-test gas for bid and ask signature checks. `.gas-snapshot-fork` records whole fork benchmark test gas, including the calls the test performs. The named `contracts/snapshots/fork.json` values measure call gas inside the benchmark test. Deployment and the reverted fill are measured with gas counters around the operations. Health liquidation used 67,941 gas in the warm Forge call under an isolated lower-oracle fixture. Calls later in a Forge test may share warm storage. Use the receipt comparisons for cold transaction totals. The two gas commands also run `forge test --gas-report`. [Named fork snapshots](../contracts/snapshots/fork.json) · [Foundry gas snapshots](https://getfoundry.sh/reference/cheatcodes/gas-snapshots)
+Forge `.gas-snapshot` records whole unit-test gas for bid and ask signature checks. `.gas-snapshot-fork` records whole fork benchmark test gas, including the calls the test performs. The named `contracts/snapshots/fork.json` values measure call gas inside the benchmark test. Deployment and the reverted fill are measured with gas counters around the operations. Health liquidation used 66,694 gas in the warm Forge call under an isolated lower-oracle fixture. Calls later in a Forge test may share warm storage. Use the receipt comparisons for cold transaction totals. The two gas commands also run `forge test --gas-report`. [Named fork snapshots](../contracts/snapshots/fork.json) · [Foundry gas snapshots](https://getfoundry.sh/reference/cheatcodes/gas-snapshots)
 
 CI checks both Forge snapshot files within 3% and enforces a 3% upper bound on each transaction scenario in the Anvil replay. After an intentional gas change, run the two gas generation commands and the replay at the same pin. Review measured deltas, update the receipt measurements from `gasUsed` in the replay, then run all three check commands.

@@ -4,11 +4,11 @@ An Envio HyperIndex 3 app for `TermProduct.Filled` events. Envio supplies Postgr
 
 ## Base mainnet
 
-Run `pnpm indexer:base` from the repository root to sync the deployed Base product from block 74577535 with a dedicated local Postgres and Hasura stack. See the [local Base runbook](../../docs/base-poc.md#local-base-mainnet). The cloud Base and multichain configs default to the verified address and creation block. Override both together for a new deployment.
+Run `pnpm indexer:base` from the repository root to sync the deployed Base product with a dedicated local Postgres and Hasura stack. The launcher reads the product address and creation block from `packages/sdk/chains.json`. [Local Base runbook](../../docs/base-poc.md#local-base-mainnet)
 
 ## Run locally on Anvil
 
-Use the repository's Node and pnpm versions. Start Docker Desktop, then:
+Use the repository's Node and pnpm versions. Start Docker Desktop and copy the [local Anvil environment example](.env.example) to `apps/indexer/.env`.
 
 ```sh
 cp apps/indexer/.env.example apps/indexer/.env
@@ -68,7 +68,7 @@ All amounts and timestamps use `BigInt`; assets remain in raw loan-token units. 
 
 These entities describe **historical execution**, not current debt, credit, collateral, remaining quote capacity or cancellation status. TermProduct does not emit a cancellation event. Read those values through the SDK/core as the quote book already does. Signed quote caps, prices and funding mode are not present in `Filled` and are not inferred.
 
-The quote book's `/history?deployment=...&tenor=...&window=...` endpoint and fork chart use these executions. Set `INDEXER_URL` in the repository's root `.env` to this indexer's GraphQL endpoint, and `INDEXER_ADMIN_SECRET` if it requires one. Without that setting, the endpoint reads the product's RPC logs directly, so the local chart also works without Docker. An indexer error is surfaced rather than silently switching sources.
+The quote book reads product RPC logs by default. To use the local Anvil indexer for history, set `INDEXER_URL` to its GraphQL endpoint in the repository's root `.env` and set `INDEXER_ADMIN_SECRET` if required by Hasura. The local Base launcher can also use its dedicated indexer and falls back to RPC when that index is unavailable or out of date. Hosted Envio endpoints use the optional Fly settings in the [deployment runbook](../../docs/base-poc.md#2-envio-cloud-for-enabled-products).
 
 `Fill.lendApy` and `Fill.borrowApy` store compounded annualized rates in percent from the executed amounts. The quote book also stores offchain publication metadata: server receipt time, observed chain timestamp and block number. It exposes that metadata as `publications` alongside the timestamped fills; these are distinct clocks on a simulated Anvil history.
 
@@ -97,8 +97,6 @@ query WalletMarkets(
     limit: 100
     offset: $offset
   ) {
-    tradingMarketId
-    policyHash
     marketId
     maturity
     lentUnits
@@ -108,7 +106,7 @@ query WalletMarkets(
 }
 ```
 
-Quote fill history, with deterministic ordering within a block:
+Use `Fill` for the trading market ID and policy hash. The quote history query orders logs by block and log index.
 
 ```graphql
 query QuoteFills(
@@ -150,4 +148,4 @@ pnpm indexer:check
 
 This generates types for `config.base.cloud.yaml` and typechecks the runtime handlers. It then generates types from `config.test.yaml`, typechecks handlers and tests, and runs real handlers through Envio's in-process test indexer. It needs no Docker, RPC or token. Tests cover bid/ask roles, large integer amounts, partial fills across maturities, same-maturity different tenors, multiple logs per transaction, chain/product isolation, replay deduplication and ABI drift.
 
-The normal root `pnpm test` / `pnpm check` also includes these checks. Test types are isolated from the root SDK/web compiler and from runtime handler typechecking. After changing chains or events in a runtime config, run `pnpm indexer:codegen` followed by `pnpm --filter @term/indexer typecheck`; `envio dev` also runs codegen and runtime typechecking.
+The normal root `pnpm test` / `pnpm check` also includes these checks. Test types are isolated from the root SDK/web compiler and from runtime handler typechecking. After changing chains or events, run `pnpm indexer:codegen --config <file>` with the intended config under `apps/indexer`, then run `pnpm --filter @term/indexer typecheck`. Envio defaults to `config.yaml` unless you select a file or set `ENVIO_CONFIG`. For the Base Cloud config, `pnpm --filter @term/indexer check:base` runs both steps.

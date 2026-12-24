@@ -31,10 +31,14 @@ test("product activation is independent per chain and enforces required settings
   expect(
     hostedConfig({ ...config, BASE_PRODUCT_ADDRESS: "" }, rows).database,
   ).toBeUndefined();
-  for (const key of Object.keys(config).filter(
-    (k) => k !== "BASE_PRODUCT_ADDRESS",
-  ))
-    expect(() => hostedConfig({ ...config, [key]: "" }, rows)).toThrow();
+  for (const key of [
+    "BASE_PRODUCT_FROM_BLOCK",
+    "BASE_READ_RPC_URL",
+    "WEB_ORIGIN",
+    "TURSO_DATABASE_URL",
+    "TURSO_AUTH_TOKEN",
+  ])
+    expect(() => hostedConfig({ ...config, [key]: "" }, rows)).toThrow(key);
   const both = hostedConfig(
     {
       ...config,
@@ -139,7 +143,7 @@ test("one chain can serve several trading markets without per-token environment 
   expect(() => setup([{}])).toThrow();
 });
 
-test("local Base uses the deployed product and RPC history without weakening hosted validation", async () => {
+test("the bundled Base book starts with the local launcher and minimal Fly settings", async () => {
   const { readChainFile } = await import(
     "../../../packages/sdk/src/chain-config.ts"
   );
@@ -156,12 +160,31 @@ test("local Base uses the deployed product and RPC history without weakening hos
     chainId: 8453,
     product: "0x818950783F5E8135Eab848a695518763c24e9625",
     fromBlock: 74577535n,
+    rpcUrls: ["https://mainnet.base.org", "https://base-rpc.publicnode.com"],
+    archiveRpcUrls: [],
     indexerUrl: undefined,
   });
   expect(() =>
     hostedConfig({ ...env, WEB_ORIGIN: local.origin }, settings),
   ).toThrow("WEB_ORIGIN");
-  expect(() =>
+  expect(
     hostedConfig({ ...env, WEB_ORIGIN: config.WEB_ORIGIN }, settings),
-  ).toThrow("INDEXER_URL");
+  ).toEqual({ ...local, origin: config.WEB_ORIGIN });
+});
+
+test("a shared HTTPS indexer remains optional when a chain has no dedicated endpoint", () => {
+  const env = { ...config, BASE_INDEXER_URL: "" };
+  const shared = "https://shared.example/v1/graphql";
+  expect(
+    hostedConfig({ ...env, INDEXER_URL: "" }, rows).profiles[0].indexerUrl,
+  ).toBeUndefined();
+  expect(
+    hostedConfig({ ...env, INDEXER_URL: shared }, rows).profiles[0],
+  ).toMatchObject({ indexerUrl: shared });
+  expect(
+    hostedConfig({ ...config, INDEXER_URL: shared }, rows).profiles[0],
+  ).toMatchObject({ indexerUrl: config.BASE_INDEXER_URL });
+  expect(() =>
+    hostedConfig({ ...env, INDEXER_URL: "http://shared.example" }, rows),
+  ).toThrow("Invalid INDEXER_URL");
 });

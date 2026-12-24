@@ -17,7 +17,7 @@ Open [morpho-midnight.excalidraw](morpho-midnight.excalidraw) in Excalidraw usin
 
 Blue zones contain offchain clients and services; green zones contain deployed contracts. An offchain wallet lane represents the transaction sender, whose assets and positions are recorded onchain. JSON-RPC is the transport for chain calls. Orange arrows show the synchronous Midnight-to-TermProduct ratifier callback. Dashed paths in the architecture are optional.
 
-The diagrams describe the current working tree, including Blue reservations and local matching. Ethereum and Base have separate product/core deployments; no cross-chain settlement is implied. Public market previews use external APIs; executable local quotes settle on the configured Anvil fork. Token transfers and internal native accounting are summarized where needed to keep the sequences readable. Quote-publication validation uses `eth_call`; signing and publishing do not create an onchain order or transfer funds.
+The diagrams cover Blue reservations and local matching. Ethereum and Base each have a native Midnight core. The repository configures a live TermProduct on Base only. Each local Anvil fork deploys its own TermProduct on the selected chain. Public market previews use external APIs; executable local quotes settle on the configured Anvil fork. Token transfers and internal native accounting are summarized where needed to keep the sequences readable. Quote-publication validation uses `eth_call`; signing and publishing do not create an onchain order or transfer funds.
 
 Sources:
 

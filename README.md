@@ -4,7 +4,7 @@ A fixed-rate lending order book built on Morpho Midnight. Lenders sign bids and 
 
 Configure Ethereum and Base in [packages/sdk/chains.json](packages/sdk/chains.json). Public catalogs and wallet positions work before product deployment.
 
-[Deploy the read-only POC with Fly, Turso, Envio Cloud and a static frontend](docs/base-poc.md)
+[Deploy the read-only POC with Fly, Turso and a static frontend](docs/base-poc.md)
 
 ## Problem
 
@@ -32,7 +32,7 @@ When a quote targets a calendar maturity, a later fill gives the parties a short
 - **Rolling maturities.** The default tenors are 30, 90 and 180 days. Each deployment chooses its own whole-day tenors. The Base tests also exercise 14, 45 and 120 days.
 - **Partial fills and cancellation.** A single native budget covers all fills of a signed quote across takers and maturities. Cancellation closes the remaining budget while existing positions continue on Midnight.
 - **Revolving wallet bids.** Add `--revolving` to `pnpm cli sign lend`. Once Midnight has withdrawable liquidity, the maker can run `pnpm cli replenish --id DIGEST --market MARKET_ID --units RAW_UNITS` to redeem and reopen proportional principal before expiry. Regular redemption leaves the quote unchanged. See [accounting and deployment notes](docs/architecture.md#signed-quote).
-- **Wallet or Blue funding.** Lenders can fund a bid from their wallet or supply the loan asset to Morpho Blue through Midnight’s official callback. Blue funds can earn variable interest until used for a fixed-rate fill. Borrow asks bind WETH collateral per fill and a cumulative cap.
+- **Wallet or Blue funding.** Lenders can fund a bid from their wallet or supply the loan asset to Morpho Blue through Midnight’s official callback. Blue funds can earn variable interest until used for a fixed-rate fill. Borrow asks bind collateral per fill and a cumulative cap for the selected Blue market. The configured markets include USDC loans against WETH or cbBTC.
 - **Native loan lifecycle.** Read credit, debt, collateral and redeemable liquidity directly from Midnight. Repayment, redemption, collateral withdrawal and liquidation also use the native core.
 - **Chain-scoped quotes.** Each signature binds its chain ID and product address. A shared book can serve both chains, and each fill settles on the selected chain.
 
@@ -73,20 +73,20 @@ On each side of the Loan Book, rows with the same displayed APR share one size. 
 
 To test automatic partial fills, publish a 100 USDC lend bid and a 25 USDC borrow ask from different test wallets at the same APR and tenor on an empty, zero-fee book. Expect one 25 USDC fill and 75 USDC remaining on the bid. Wallet approvals include the outstanding budgets of other open quotes sharing the same token and spender. In the web app, choosing Wallet for a lend limit first deposits the amount into the selected Blue market, then publishes a Blue-backed quote. Unfilled funds earn variable Blue interest. Signing or publication failure leaves confirmed funds in Blue; retry the same order to reuse the deposit. Cancellation or expiry leaves unused funds in Blue until withdrawn. CLI wallet bids still retain funds in the wallet, where external spending or revoked approvals can limit executable size.
 
-To test both sides, connect **Anvil Test Wallet**, use **Faucet**, choose **Limit**, review the rate and amount, and publish. For borrow asks the form suggests collateral using the fork oracle and the Blue LLTV. Use **Switch test wallet**, fund the second account, select the order book row and review the fill. Test balances require a compatible ERC-20 balance layout. The faucet only changes local fork state. Use `FORK_NETWORK=base pnpm dev:fork` with `BASE_ARCHIVE_RPC_URL` for a separate Base fork. The seeded history is Ethereum-only.
+To test both sides, fund the first Anvil account, connect **Anvil Test Wallet**, choose **Limit**, and publish a quote. For borrow asks the form suggests collateral using the fork oracle and the Blue LLTV. Fund and select the second account, then publish a crossing quote to test matching or choose the first quote to review a manual fill. Use `FORK_NETWORK=base pnpm dev:fork` with `BASE_ARCHIVE_RPC_URL` for a separate Base fork. The seeded history is Ethereum-only. [Fund and select Anvil test accounts](docs/fork.md#fund-and-select-anvil-test-accounts)
 
 Borrower positions offer a single **Manage** button in My positions and the market positions panel. It opens three tabs: **Add collateral**, **Remove collateral**, and **Repayment**. Each tab uses the market ticket’s amount control and a percentage slider. Add collateral ranges over the wallet collateral balance; Remove collateral ranges over posted collateral and still requires the health check. Repayment ranges up to the smaller of wallet balance and debt, and includes a **Max** control. Enter a partial amount, or use Max to repay the full debt when the wallet balance covers it. Collateral removal is simulated against the current position and oracle price and must leave the position healthy. After repayment, **Release all collateral** in the Remove collateral tab releases the remaining collateral.
 
-The fork seeds 72 signed rolling-tenor quotes and 144 real partial fills across 30, 90 and 180 days, spread over roughly four hours of chain time. The chart shows APY for executed lend bids and borrow asks and refreshes as new trades settle. Publication metadata records both server receipt time and the chain timestamp observed when the book accepted a quote. Seed receipts and timestamps are saved to `artifacts/fork-history.json`. With the app running, `pnpm history:check` verifies every seeded receipt and timestamp, both APY calculations, and remaining quote budgets. Set `FORK_WEB_URL` if the app uses a port other than 5173.
+The fork seeds 72 signed rolling-tenor quotes and 144 real partial fills across 30, 90 and 180 days, spread over roughly four hours of chain time. The chart shows simple APR for executed lend bids and borrow asks and refreshes as new trades settle. Raw history keeps the compounded APY values. Publication metadata records both server receipt time and the chain timestamp observed when the book accepted a quote. The seed writes its transaction hashes, block numbers and timestamps to `artifacts/fork-history.json`. With the app running, `pnpm history:check` verifies every seeded receipt and timestamp, both APY calculations, and remaining quote budgets. Set `FORK_WEB_URL` if the app uses a port other than 5173.
 
-Set `FORK_SEED_HISTORY=0` for an empty book, or `FORK_HISTORY_STEPS` (2–48) to change the number of history batches. Intraday history must fit after the pinned fork block. Connect the test wallet and use the faucet to publish or fill more quotes. Native API liquidity is shown separately because those offers settle through the native router and cannot be filled as TermProduct quotes. Use `pnpm dev:web` with `BOOK_URL` to connect the frontend to an existing quote book.
+Set `FORK_SEED_HISTORY=0` for an empty book, or `FORK_HISTORY_STEPS` (2–48) to change the number of history batches. Intraday history must fit after the pinned fork block. Native API liquidity is shown separately because those offers settle through the native router and cannot be filled as TermProduct quotes. Use `pnpm dev:web` with `BOOK_URL` to connect the frontend to an existing quote book.
 
 ```sh
 # Set ETHEREUM_ARCHIVE_RPC_URL in .env before starting the fork
 pnpm dev:fork
 ```
 
-Choose **Anvil Test Wallet** from **Connect wallet** and use **Faucet** to get test ETH, USDC and WETH. Publish a quote to the two-sided book, or select another wallet’s published quote, review the fill and confirm. **My positions** discovers the wallet’s markets from product fill events and reads balances directly from Midnight. You can repay, release collateral or look up a position by market ID. Use **My quotes** for cancellations and withdrawals of unused Morpho Blue funding. This demo uses local Anvil. The separate Base launcher has no faucet, unlocked accounts or server signing.
+After a fill, **My positions** discovers the wallet’s markets from product fill events and reads balances directly from Midnight. You can repay, release collateral or look up a position by market ID. Use **My quotes** for cancellations and withdrawals of unused Morpho Blue funding. This demo uses local Anvil. The separate Base launcher has no faucet, unlocked accounts or server signing.
 
 ## Architecture
 
@@ -105,7 +105,7 @@ The book reads chain state and product logs through RPC. The CLI reads a positio
 
 [Architecture, signed quote schema and sequence diagrams](docs/architecture.md) · [Position discovery](docs/networks.md#position-discovery)
 
-The optional [Envio indexer](apps/indexer/README.md) persists TermProduct execution history and exposes a GraphQL API. Configure its deployed product and RPC in `apps/indexer/.env`, then run `pnpm indexer:dev` with Docker running. Set `INDEXER_URL` and, if needed, `INDEXER_ADMIN_SECRET` in the root `.env` to serve the chart's `/history` data from Envio. Without this setting, history comes directly from the product's RPC logs. `pnpm indexer:check` verifies the handlers offline.
+The quote book reads TermProduct fill history from RPC logs by default. The optional Envio indexer stores that history in a GraphQL API. Use `pnpm indexer:dev` with Docker for an Anvil fork or `config.base.cloud.yaml` for the deployed Base product on Envio Cloud. `pnpm indexer:check` verifies the handlers offline. [Indexer setup](apps/indexer/README.md) · [Optional Fly integration](docs/base-poc.md#2-envio-cloud-for-enabled-products)
 
 ## Verified networks
 
@@ -126,12 +126,12 @@ Gas is measured per fill transaction. Each fill evaluates one signed price tick.
 
 | Fill       | Market state before fill     | Product gas per fill | Native supply + take | Product overhead |
 | ---------- | ---------------------------- | -------------------: | -------------------: | ---------------: |
-| Lend bid   | New maturity, full fill      |              645,341 |              571,262 |           74,079 |
-| Lend bid   | Preinitialized, partial fill |              454,483 |              380,415 |           74,068 |
-| Borrow ask | New maturity, full fill      |              692,915 |              571,448 |          121,467 |
-| Borrow ask | Preinitialized, partial fill |              502,045 |              380,601 |          121,444 |
+| Lend bid   | New maturity, full fill      |              657,037 |              535,798 |          121,239 |
+| Lend bid   | Preinitialized, partial fill |              500,445 |              375,230 |          125,215 |
+| Borrow ask | New maturity, full fill      |              704,534 |              535,984 |          168,550 |
+| Borrow ask | Preinitialized, partial fill |              547,954 |              375,416 |          172,538 |
 
-The Blue-funded demo fill used **740,496 gas** for 2,000 units.
+The Blue-funded demo fill used **745,644 gas** for 2,000 units.
 
 Quote signing and publishing use zero onchain gas. [Full gas report](docs/gas.md) · [Receipt baseline](fixtures/receipt-gas.json)
 
@@ -144,10 +144,12 @@ pnpm install --frozen-lockfile
 cp .env.example .env
 ```
 
+Use the root example for local development and fork runs. Use the service examples when configuring the Fly backend, a local Anvil indexer, or the web build. The Base Envio Cloud config needs no environment variables. [Fly backend example](.env.fly.example) · [Local indexer example](apps/indexer/.env.example) · [Web build example](apps/web/.env.example)
+
 | Configuration                           | Purpose                                                                      |
 | --------------------------------------- | ---------------------------------------------------------------------------- |
 | `ETHEREUM_ARCHIVE_RPC_URL`              | Archive RPC for the pinned Ethereum fork tests, gas checks and demo          |
-| `BASE_ARCHIVE_RPC_URL`                  | Archive RPC for the pinned Base fork tests                                   |
+| `BASE_ARCHIVE_RPC_URL`                  | Archive RPC for pinned Base fork tests and `FORK_NETWORK=base pnpm dev:fork` |
 | `READ_RPC_URL`, `WRITE_RPC_URL`         | RPCs for standalone book and CLI use. CLI broadcasts require local Anvil.    |
 | `PRODUCT_ADDRESS`, `PRODUCT_FROM_BLOCK` | Product deployment and starting block for event reads in single-network mode |
 | `TERM_DEPLOYMENTS_FILE`                 | JSON profiles for one quote book serving multiple deployments                |
@@ -158,8 +160,9 @@ For a standalone book, configure the relevant product and RPC settings, run `pnp
 
 Husky installs Git hooks through `pnpm install` (or `pnpm prepare` for an existing
 checkout). Before each commit, `pnpm precommit` checks formatting, lint, types, and
-all offline TypeScript, indexer, and Solidity tests. Checks do not rewrite files;
-run `pnpm format` to fix formatting. Node.js, pnpm, and Foundry must be available
+all offline TypeScript, indexer, and Solidity tests. Formatting and lint checks
+report issues. Run `pnpm format` to apply formatting changes. Build and indexer
+checks write local artifacts and generated type declarations. Node.js, pnpm, and Foundry must be available
 in the committing process's PATH. Commit messages must follow Conventional
 Commits, for example `fix(orderbook): release expired reservations`.
 

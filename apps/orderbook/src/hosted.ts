@@ -96,7 +96,10 @@ export function hostedConfig(
       fromBlock: block,
       blueMarketIds,
       indexerUrl:
-        indexerUrl ?? (localBase ? undefined : endpoint(env, "INDEXER_URL")),
+        indexerUrl ??
+        (!localBase && env.INDEXER_URL
+          ? endpoint(env, "INDEXER_URL")
+          : undefined),
     });
   }
   if (localBase && profiles.length !== 1)

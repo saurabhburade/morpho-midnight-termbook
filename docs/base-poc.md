@@ -27,7 +27,11 @@ The browser checks public Base RPCs independently of the server. If chain checks
 
 ## 1. Configure the server
 
-Copy [the server template](../.env.fly.example) to ignored `.env.fly`. Set WEB_ORIGIN to the exact HTTPS frontend origin without a path or trailing slash. For public-only browsing without the configured Base product, also set BOOK_PUBLIC_ONLY=1. Start locally with the pinned toolchain and `BOOK_MODE=hosted node --env-file=.env.fly apps/orderbook/src/server.ts`. The container already sets hosted mode and listens on 0.0.0.0 port 8080. Outside Docker the default is loopback. Stop local writers before Fly starts against the same database.
+Copy the [Fly backend example](../.env.fly.example) to the private `.env.fly` file. Set `WEB_ORIGIN` to the exact HTTPS frontend origin without a path or trailing slash. The configured Base quote book also needs `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`. For public market and wallet browsing only, set `BOOK_PUBLIC_ONLY=1` and omit both Turso settings.
+
+The bundled chain configuration supplies the Base product address, creation block and public read RPCs. Fly can serve the Base book and read its fill history through RPC with those defaults. An archive RPC is useful if a public provider limits historical log scans. Envio is optional. [Connect Fly to Envio](#2-envio-cloud-for-enabled-products)
+
+Start locally with the pinned toolchain and `BOOK_MODE=hosted node --env-file=.env.fly apps/orderbook/src/server.ts`. The container already sets hosted mode and listens on port 8080 on all interfaces. Outside Docker the default is loopback. Stop local writers before Fly starts against the same database.
 
 Edit `packages/sdk/chains.json` to reorder or remove networks. The first entry is the default. The server accepts only these two canonical network and chain ID pairs, once each. Set BOOK_CHAINS_FILE to point at a separate server-side JSON file if needed. The Docker image includes the default file. Changing bundled JSON requires rebuilding the image. Environment-only changes take effect on restart.
 
@@ -95,7 +99,9 @@ For the currently deployed Base product, set **Indexer Directory** to `./apps/in
 | `config.ethereum.yaml`   | Once an Ethereum product exists, set `ENVIO_ETHEREUM_PRODUCT_ADDRESS` and `ENVIO_ETHEREUM_FROM_BLOCK`.                         |
 | `config.multichain.yaml` | Ethereum settings plus the Base defaults or paired overrides.                                                                  |
 
-Run `pnpm --filter @term/indexer check:base` from the repository root before deployment. Each Cloud config uses HyperSync for historical and live event ingestion and enables reorg rollback. Envio Cloud provides HyperSync access. Use the same product addresses and creation blocks as Fly. Give the Base API the deployed GraphQL URL as `BASE_INDEXER_URL` and, for a protected endpoint, the Bearer key as `BASE_INDEXER_API_KEY`. For a multichain endpoint, use one shared `INDEXER_URL` and optional `INDEXER_API_KEY`. Shared credentials are sent only to the shared URL. The backend scopes reads by chain and lowercase product ID. Local Hasura can use `INDEXER_ADMIN_SECRET`. [Envio GraphQL endpoint access](https://docs.envio.dev/docs/HyperIndex/envio-cloud-secure-endpoint)
+Run `pnpm --filter @term/indexer check:base` from the repository root before deploying the indexer. Each Cloud config uses HyperSync for historical and live event ingestion and enables reorg rollback. Envio Cloud provides HyperSync access. Match the product address and creation block configured on Fly.
+
+To use Envio for Base history, set `BASE_INDEXER_URL` on Fly to the deployed HTTPS GraphQL endpoint. Add `BASE_INDEXER_API_KEY` only if the endpoint requires a Bearer key. A multichain endpoint can use a shared `INDEXER_URL` and, if protected, `INDEXER_API_KEY`. The API scopes reads by chain and lowercase product ID. Without a configured indexer, history uses RPC logs and wallet discovery uses the Morpho API. Configured hosted indexer errors surface in history requests. The dedicated local Base indexer falls back to RPC when unavailable, out of date, or scoped to the wrong chain or deployment block. For shared local Hasura, use `INDEXER_ADMIN_SECRET` if required. [Envio GraphQL endpoint access](https://docs.envio.dev/docs/HyperIndex/envio-cloud-secure-endpoint)
 
 The [free plan](https://docs.envio.dev/docs/HyperIndex/hosted-service-billing) has a maximum 30-day lifetime and fair-use limits. Plan to reindex from the creation block and refresh the configured endpoint when replacing it. An empty result before sync completes is inconclusive. Check indexed height and a known Filled log in the explorer before trusting a chart. Verify the selected chainId, lowercase product_id, tradingMarketId, policyHash, signed tenor in seconds, executionTimestamp and the two executed asset amounts.
 
@@ -141,7 +147,9 @@ Token prices, available Blue liquidity in loan tokens and reference Midnight pri
 
 ### Build and check the hosted app
 
-Set the public `VITE_BOOK_URL` to the Fly HTTPS origin at build time, without an API path. To enable Reown AppKit for wallet connections, also set the public `VITE_WALLETCONNECT_PROJECT_ID` and allow the frontend origin in the Reown project settings. Use the repository root and `vercel.json` for the build, output and SPA rewrites. Alternatively build with the pinned versions locally and serve `apps/web/dist` on a static host with fallback to index.html for market and portfolio routes. Set WEB_ORIGIN on Fly to the corresponding frontend origin. Preview domains require their own configuration. With VITE_BOOK_URL unset the browser uses the existing local /api proxy.
+Use the [web environment example](../apps/web/.env.example) for public build values. With a separate Fly backend, set `VITE_BOOK_URL` to the Fly HTTPS origin at build time, without an API path. Leave it unset when the frontend serves `/api` from the same origin, as the local Vite proxy does. To enable Reown AppKit for wallet connections, set the public `VITE_WALLETCONNECT_PROJECT_ID` and allow the frontend origin in Reown. Keep API keys and Turso credentials on the server.
+
+Use the repository root and `vercel.json` for the build, output and SPA rewrites. Alternatively build with the pinned versions locally and serve `apps/web/dist` on a static host with fallback to `index.html` for market and portfolio routes. Set `WEB_ORIGIN` on Fly to the corresponding frontend origin. Preview domains require their own configuration.
 
 ```sh
 export API="https://$APP.fly.dev"

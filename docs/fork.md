@@ -12,6 +12,52 @@ The committed ABI and selected Solidity files come from Sourcify match **5597736
 
 The CLI requires loopback HTTP, an Anvil identity and a non-Ethereum signing chain ID before broadcasting. Use disposable local keys with it. The bundled demo keys and signatures are for chain ID 31337 and the local deployment. CI runs the secret-free checks automatically. The manually dispatched **Pinned Ethereum fork** workflow requires the archive RPC secret and publishes the full replay and gas outputs.
 
+## Fund and select Anvil test accounts
+
+Run `pnpm dev:fork` and open the local web app. Open the browser console on that page and list the two unlocked test accounts and the fork's book IDs.
+
+```js
+const response = await fetch("/api/dev/rpc", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "eth_accounts",
+    params: [],
+  }),
+});
+const { result: accounts } = await response.json();
+const books = await (await fetch("/api/deployments")).json();
+console.log(accounts);
+console.table(
+  books.map(({ id, chainId, loanSymbol, collateralSymbol }) => ({
+    id,
+    chainId,
+    loanSymbol,
+    collateralSymbol,
+  })),
+);
+```
+
+Use the book ID for the pair you want to trade. This funds the selected account with the pair's loan and collateral tokens and sets it as the preferred Anvil account.
+
+```js
+const book = books.find(({ id }) => id === "PASTE_BOOK_ID");
+if (!book) throw new Error("Choose an ID from the book table.");
+const account = accounts[0];
+const funding = await fetch("/api/dev/faucet", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ address: account, deployment: book.id }),
+});
+if (!funding.ok) throw new Error(await funding.text());
+localStorage.setItem("midnight-anvil-account:" + book.chainId, account);
+location.reload();
+```
+
+Connect **Anvil Test Wallet** if needed after reload, then publish a quote. Run both snippets again with `accounts[1]` to fund and select the second account for the same book. This workflow uses the local fork gateway. Supported tokens need a compatible ERC-20 balance layout.
+
 ## CLI and API
 
 Set `PRODUCT_ADDRESS` to the address on your local fork, `PRODUCT_FROM_BLOCK` to its deployment block, and `PRIVATE_KEY` to the local actor for write or sign commands. Start the book with `pnpm book`. If a network lists multiple IDs, add `--trading-market "$BLUE_ID"` to select one. The optional `--blue-market` flag selects a funding source. Native position commands use the actual maturity ID in `--market`. Product collateral always has index zero.
