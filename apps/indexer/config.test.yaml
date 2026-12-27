@@ -12,6 +12,10 @@ contracts:
         field_selection:
           transaction_fields:
             - hash
+      - event: ExactAprFilled
+        field_selection:
+          transaction_fields:
+            - hash
 chains:
   - id: 31337
     start_block: 0

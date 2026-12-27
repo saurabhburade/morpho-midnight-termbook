@@ -3,8 +3,10 @@ import { markets } from "./config/markets";
 import { useLivePositions, liveHoldings } from "./live-positions";
 
 import { LendRateRow } from "./lend-rate-comparison";
+import { ClickSoundProvider, ClickSoundToggle } from "@/components/click-sound";
+import { HexTooltip, TokenAmount } from "@/components/detail-tooltip";
 import { InlineNotice } from "@/components/inline-notice";
-import { AnvilAccountSwitcher } from "./anvil-account-switcher";
+import { MorphoBadge } from "@/components/morpho-badge";
 import { MarketPositionsTable } from "./account-tables";
 import {
   QueryClient,
@@ -12,23 +14,24 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import { WagmiProvider, useAccount, useSwitchChain } from "wagmi";
-import { Moon, Orbit, Sun, X } from "lucide-react";
+import { Orbit, X } from "lucide-react";
 import { MotionConfig } from "motion/react";
+import { usePathname, useSearchParams } from "next/navigation";
 import {
   type ReactNode,
-  StrictMode,
-  createElement,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
-  useSyncExternalStore,
   useState,
 } from "react";
-import { createRoot } from "react-dom/client";
-import { formatUnits, type Hex } from "viem";
+import { formatUnits, type Address, type Hex } from "viem";
+import { base } from "viem/chains";
 import { clientFor, networks } from "../../../packages/sdk/src/chain.ts";
 import { readBlueMarket } from "../../../packages/sdk/src/blue.ts";
 import { fixedHex } from "../../../packages/sdk/src/quote.ts";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Field, FieldLabel } from "@/components/ui/field";
 import { MotionButton as Button } from "@/components/ui/motion-button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Toaster, toast } from "@/components/ui/toast";
@@ -59,25 +62,30 @@ import {
   type QuoteAction,
   type QuoteRow,
   DAY,
-  rollingMaturity,
   maturityDate,
   aprLabel,
   display,
+  formatHealth,
+  formatTokenUnits,
   networkName,
   request,
   short,
   uid,
 } from "./market";
 import { fillTermsChanged, validateFill } from "./fill-review";
+import { readProductBook } from "./order-book";
 import { quoteCancellationDetails } from "./quote-cancel-review";
 import { type FillInput, MarketView } from "./market-view";
 import { compatibleBook } from "./market-catalog";
 import { navigateMarket, resolveMarket, useMarketRoute } from "./market-route";
 import { TradingMarket } from "./trading-market";
 import { PortfolioView } from "./portfolio-view";
+import { blueWithdrawalQuery, cachedBlueWithdrawal } from "./blue-withdrawal";
+import type { BlueSupplyDeposit } from "./portfolio-blue";
 import {
   TransactionDialog,
   type TransactionSummaryItem,
+  type TransactionHero,
 } from "./transaction-dialog";
 import {
   borrowHealthFactor,
@@ -98,39 +106,31 @@ import {
   publishQuote,
   readPosition,
   readWalletFunds,
+  withdrawBlueSupply,
   type Position,
 } from "./wallet";
 import { useLendSource } from "./lend-source";
 import { canFundLend } from "./blue-funding";
 import {
   anvilEnabled,
+  combinedFork,
+  forkWagmiConfig,
+  isCombinedForkRoute,
+  localChain,
   wagmiConfig,
   walletModal,
   type WalletSession,
 } from "./wallet-config";
 import { useOpenWallet, WalletButton, WalletDialogs } from "./wallet-modal";
-import "./style.css";
-import "./terminal.css";
 
 type Screen = "markets" | "portfolio";
-function subscribeScreen(listener: () => void) {
-  window.addEventListener("popstate", listener);
-  window.addEventListener("marketchange", listener);
-  return () => {
-    window.removeEventListener("popstate", listener);
-    window.removeEventListener("marketchange", listener);
-  };
-}
 function useScreen(): Screen {
-  return useSyncExternalStore(subscribeScreen, () =>
-    location.pathname === "/portfolio" ? "portfolio" : "markets",
-  );
+  return usePathname() === "/portfolio" ? "portfolio" : "markets";
 }
 function setScreen(screen: Screen) {
   const path = screen === "portfolio" ? "/portfolio" : "/";
   if (location.pathname !== path) {
     history.pushState(null, "", path + location.search);
-    window.dispatchEvent(new Event("marketchange"));
   }
 }
 type Review =
@@ -141,6 +141,17 @@ type Review =
       holding: Holding;
       operation: PositionAction;
       amount?: string;
+      positionCheck?:
+        | { status: "checking" }
+        | { status: "failed"; detail: string };
+    }
+  | {
+      kind: "blue-withdrawal";
+      marketId: Hex;
+      deposit: BlueSupplyDeposit;
+      recipient: Address;
+      preview?: { assets: bigint; shares: bigint };
+      previewError?: string;
     }
   | { kind: "quote"; row: QuoteRow; operation: QuoteAction };
 
@@ -283,8 +294,28 @@ function TerminalHeader({
           }
           onClick={toggleTheme}
         >
-          {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="24"
+            height="24"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className="size-4.5"
+            aria-hidden="true"
+          >
+            <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+            <path d="M12 12m-9 0a9 9 0 1 0 18 0a9 9 0 1 0 -18 0" />
+            <path d="M12 3l0 18" />
+            <path d="M12 9l4.65 -4.65" />
+            <path d="M12 14.3l7.37 -7.37" />
+            <path d="M12 19.6l8.85 -8.85" />
+          </svg>
         </button>
+        <ClickSoundToggle />
         {children}
       </div>
     </header>
@@ -308,7 +339,7 @@ function BaseTradingNotice({ loading = false }: { loading?: boolean }) {
 
   return (
     <div
-      className="relative border-b border-border bg-(--warning-background) px-10 py-2 text-center text-xs text-(color:--warning-foreground)"
+      className="relative border-b border-border bg-(--warning-background) px-10 py-2 text-center text-label text-(color:--warning-foreground)"
       role={loading ? undefined : "note"}
       aria-hidden={loading || undefined}
     >
@@ -386,7 +417,9 @@ function App(props: { theme: ColorMode; toggleTheme: () => void }) {
         profiles: deployments.filter(
           (item) =>
             item.tenors.length &&
-            item.product !== "0x0000000000000000000000000000000000000000",
+            item.product !== "0x0000000000000000000000000000000000000000" &&
+            (liveChain(item.chainId) || anvilEnabled) &&
+            canTrade(item),
         ),
       };
     },
@@ -394,33 +427,45 @@ function App(props: { theme: ColorMode; toggleTheme: () => void }) {
     refetchInterval: 30000,
   });
   const chains = registry.data?.chains;
-  const query = useSyncExternalStore(subscribeScreen, () => location.search);
-  const requested = new URLSearchParams(query).get("chainId");
-  const path = useSyncExternalStore(subscribeScreen, () => location.pathname);
-  // Portfolio networks come from the server. A display-only network can still offer previews.
+  const requested = useSearchParams().get("chainId");
+  const path = usePathname();
+  // The hosted registry can include chains that the public web app does not list.
   const networksForView = new Set<number>(
-    path === "/portfolio" ? [] : markets.map((m) => m.chainId),
+    path === "/portfolio"
+      ? []
+      : anvilEnabled && !combinedFork
+        ? markets.map((m) => m.chainId)
+        : [base.id],
   );
-  for (const chain of chains ?? []) networksForView.add(chain.chainId);
+  for (const chain of chains ?? []) {
+    if (anvilEnabled || chain.chainId === base.id)
+      networksForView.add(chain.chainId);
+  }
   const forkChain =
     !chains && anvilEnabled
       ? registry.data?.profiles[0]?.canonicalChainId
       : undefined;
-  const routeChain =
-    requested !== null
-      ? Number(requested)
-      : ((path === "/" ? forkChain : resolveMarket(path)?.chainId) ??
-        networksForView.values().next().value);
+  const routeChain = combinedFork
+    ? isCombinedForkRoute(requested)
+      ? localChain.id
+      : base.id
+    : !anvilEnabled
+      ? base.id
+      : requested !== null
+        ? Number(requested)
+        : ((path === "/" ? forkChain : resolveMarket(path)?.chainId) ??
+          networksForView.values().next().value);
   const selected = chains?.find((c) => c.chainId === routeChain);
   const profiles = registry.data?.profiles.filter(
     (d) => !chains || d.chainId === selected?.chainId,
   );
-  const route = useMarketRoute(routeChain);
+  const marketChain = routeChain === localChain.id ? 1 : routeChain;
+  const route = useMarketRoute(path, marketChain);
   const { address: wallet } = useAccount();
   const openWallet = useOpenWallet();
   const screen = useScreen();
   const publicNetwork =
-    (route?.market?.chainId ?? routeChain) === 1 ? "ethereum" : "base";
+    (route?.market?.chainId ?? marketChain) === 1 ? "ethereum" : "base";
   const market = route?.market;
   const localRoute =
     !chains &&
@@ -494,10 +539,7 @@ function App(props: { theme: ColorMode; toggleTheme: () => void }) {
     } satisfies Pick<Deployment, "chainId" | "id" | "network">;
     return (
       <div className="terminal-shell">
-        {pendingChain.chainId === 8453 &&
-          import.meta.env.VITE_BASE_TRADING === "1" && (
-            <BaseTradingNotice loading />
-          )}
+        {pendingChain.chainId === 8453 && <BaseTradingNotice loading />}
         <TerminalHeader {...props} screen={screen} onNavigate={setScreen}>
           <NetworkSelector
             profiles={[pendingChain]}
@@ -545,7 +587,10 @@ function App(props: { theme: ColorMode; toggleTheme: () => void }) {
   const choices = Array.from(networksForView, (chainId) => ({
     chainId,
     id: String(chainId),
-    network: chainId === 1 ? ("ethereum" as const) : ("base" as const),
+    network:
+      chainId === 1 || chainId === localChain.id
+        ? ("ethereum" as const)
+        : ("base" as const),
   }));
   const selector = (disabled = false) => (
     <NetworkSelector
@@ -556,7 +601,6 @@ function App(props: { theme: ColorMode; toggleTheme: () => void }) {
         const next = Number(id);
         if (location.pathname === "/portfolio") {
           history.pushState(null, "", `/portfolio?chainId=${next}`);
-          window.dispatchEvent(new Event("marketchange"));
         } else navigateMarket(undefined, next);
       }}
     />
@@ -568,7 +612,8 @@ function App(props: { theme: ColorMode; toggleTheme: () => void }) {
         (p) =>
           route.market &&
           compatibleBook(route.market, p) &&
-          matchesProductMarket(p, route.market),
+          ((combinedFork && p.chainId === localChain.id) ||
+            matchesProductMarket(p, route.market)),
       ))
   )
     return (
@@ -578,6 +623,7 @@ function App(props: { theme: ColorMode; toggleTheme: () => void }) {
         chainSelector={chains ? selector : undefined}
         liveProfiles={profiles}
         route={route}
+        executableRoute={combinedFork && routeChain === localChain.id}
       />
     );
   return (
@@ -617,6 +663,17 @@ function App(props: { theme: ColorMode; toggleTheme: () => void }) {
           <>
             {localRoute && resolved.isError && (
               <p role="alert">{message(resolved.error)}</p>
+            )}
+            {publicNetwork === "base" && registry.isError && (
+              <InlineNotice tone="error">
+                Trading unavailable. {message(registry.error)}{" "}
+                <Button
+                  variant="outline"
+                  onClick={() => void registry.refetch()}
+                >
+                  Reconnect
+                </Button>
+              </InlineNotice>
             )}
             <RoutedMarket route={route} />
           </>
@@ -660,23 +717,19 @@ function TerminalApp({
   toggleTheme: () => void;
 }) {
   const currentScreen = useScreen();
-  const matchedRoute =
-    route?.market &&
-    liveProfiles.some(
-      (p) =>
-        route.market &&
-        compatibleBook(route.market, p) &&
-        matchesProductMarket(p, route.market),
-    );
-  const productRoute = executableRoute || matchedRoute;
-  const screen = route && !productRoute ? "markets" : currentScreen;
-  const [active, setActive] = useState(
+  const market = route?.market;
+  const matchedProfile =
+    market &&
     liveProfiles.find(
       (p) =>
-        route?.market &&
-        compatibleBook(route.market, p) &&
-        matchesProductMarket(p, route.market),
-    )?.id ?? liveProfiles[0].id,
+        compatibleBook(market, p) &&
+        ((combinedFork && p.chainId === localChain.id) ||
+          matchesProductMarket(p, market)),
+    );
+  const productRoute = executableRoute || !!matchedProfile;
+  const screen = route && !productRoute ? "markets" : currentScreen;
+  const [active, setActive] = useState(
+    matchedProfile?.id ?? liveProfiles[0].id,
   );
   const [portfolioProfile, setPortfolioProfile] = useState<Deployment>();
   const [tenor, setTerm] = useState(
@@ -692,6 +745,7 @@ function TerminalApp({
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [quoteState, setQuoteState] = useState<TransactionState>(reviewState);
   const [review, setReview] = useState<Review>();
+  const withdrawFundsId = useId();
   const [fillReviewNotice, setFillReviewNotice] = useState<string>();
   const [reviewOpen, setReviewOpen] = useState(false);
   const [transaction, setTransaction] = useState<TransactionState>(reviewState);
@@ -728,10 +782,7 @@ function TerminalApp({
     let latest = 0;
     const load = () => {
       const seq = ++latest;
-      return request<Book>(
-        `/book?tenor=${tenor}&deployment=${encodeURIComponent(deployment.id)}`,
-        { signal: controller.signal },
-      )
+      return readProductBook(deployment.id, tenor, controller.signal)
         .then((book) => {
           if (seq === latest && !controller.signal.aborted)
             setRemote({ key: bookKey, book });
@@ -753,7 +804,8 @@ function TerminalApp({
     if (!account || isLive) return;
     const controller = new AbortController();
     type Balances = "debt" | "credit" | "collateral" | "redeemable";
-    type WireHolding = Omit<Holding, Balances> & Record<Balances, string>;
+    type WireHolding = Omit<Holding, Balances | "principal"> &
+      Record<Balances, string> & { principal?: string | null };
     void request<WireHolding[]>(
       `/positions?deployment=${encodeURIComponent(deployment.id)}&wallet=${account}`,
       { signal: controller.signal },
@@ -764,6 +816,7 @@ function TerminalApp({
           ...row,
           debt: BigInt(row.debt),
           credit: BigInt(row.credit),
+          principal: row.principal == null ? null : BigInt(row.principal),
           collateral: BigInt(row.collateral),
           redeemable: BigInt(row.redeemable),
         }));
@@ -805,7 +858,7 @@ function TerminalApp({
   const blueId = selectedBlue?.id ?? deployment.tradingMarketId;
   const blueParams = useQuery({
     queryKey: ["fork-blue-params", deployment.id, blueId],
-    enabled: anvilEnabled && !!blueId,
+    enabled: anvilEnabled && !isLive && !!blueId,
     staleTime: Infinity,
     retry: false,
     queryFn: async () => {
@@ -868,7 +921,6 @@ function TerminalApp({
     tenor: review?.kind === "fill" ? review.input.row.tenor : tenor,
     balance: funds?.loan,
     enabled: reviewOpen && review?.kind === "fill" && !review.input.row.buy,
-    refreshKey: book?.snapshot.blockNumber,
     scopeKey:
       reviewOpen && review?.kind === "fill"
         ? `${review.input.row.id}/${reviewedLendSource.type}/${reviewedLendSource.type === "blue" ? reviewedLendSource.salt : ""}`
@@ -881,6 +933,11 @@ function TerminalApp({
 
   function promptWallet() {
     openWallet("Connect");
+  }
+
+  function refreshLendFunding() {
+    void queryClient.invalidateQueries({ queryKey: ["lend-blue-balances"] });
+    void queryClient.invalidateQueries({ queryKey: ["lend-wallet-reserved"] });
   }
 
   function record(title: string, detail: string, hash?: Hex) {
@@ -1086,7 +1143,7 @@ function TerminalApp({
         ).catch(() => undefined);
         if (quote) {
           const quantity = (raw: string) =>
-            `${formatUnits(BigInt(raw), deployment.loanDecimals)} ${deployment.loanSymbol}`;
+            `${formatTokenUnits(raw, deployment.loanDecimals)} ${deployment.loanSymbol}`;
           status = `Automatically filled ${quantity(quote.state.consumed)}. ${quantity(quote.state.remaining)} remaining.`;
         }
       }
@@ -1108,12 +1165,9 @@ function TerminalApp({
     } finally {
       // A Blue deposit can succeed even if signing or publishing fails.
       setRefresh((value) => value + 1);
-      void queryClient.invalidateQueries({ queryKey: ["lend-blue-balances"] });
+      refreshLendFunding();
       void queryClient.invalidateQueries({
         queryKey: ["borrow-wallet-funding"],
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ["lend-wallet-reserved"],
       });
       setPending("");
     }
@@ -1125,7 +1179,10 @@ function TerminalApp({
     assets?: bigint,
   ) {
     const { id } = holding;
-    const label = positionActions[operation].success;
+    const releasesCollateral = operation === "repay" && holding.collateral > 0n;
+    const label = releasesCollateral
+      ? "Debt repaid and collateral released"
+      : positionActions[operation].success;
     const session = await acquireAccount();
     const hash = await closePosition(
       deployment,
@@ -1139,6 +1196,7 @@ function TerminalApp({
           : operation === "withdraw"
             ? holding.collateral
             : undefined),
+      operation === "repay" ? holding.collateral : undefined,
     );
     record(label, `Market ${short(id)}`, hash);
     setRefresh((value) => value + 1);
@@ -1147,7 +1205,9 @@ function TerminalApp({
       detail: "Reading your updated position from Midnight.",
       hash,
     });
-    const synced = await syncHolding(session, id, holding.side);
+    const synced =
+      (isLive && operation === "repay") ||
+      (await syncHolding(session, id, holding.side));
     reportTransaction({
       phase: "success",
       detail: synced
@@ -1173,7 +1233,13 @@ function TerminalApp({
   }
 
   async function confirmReview() {
-    if (!review || pending) return;
+    if (
+      !review ||
+      pending ||
+      (review.kind === "position" && review.positionCheck) ||
+      (review.kind === "blue-withdrawal" && !review.preview)
+    )
+      return;
     if (
       review.kind === "position" &&
       (hasPositionAmount(review.operation) || review.operation === "repay") &&
@@ -1217,6 +1283,26 @@ function TerminalApp({
           detail: "Both signed orders settled on Base.",
         });
         setRefresh((v) => v + 1);
+      } else if (review.kind === "blue-withdrawal") {
+        const session = await acquireAccount();
+        if (session.account.toLowerCase() !== review.recipient.toLowerCase())
+          throw new Error(
+            "The receiving wallet changed. Reopen the withdrawal to review the new wallet.",
+          );
+        const hash = await withdrawBlueSupply(
+          deployment,
+          session,
+          review.marketId,
+          review.deposit,
+          reportTransaction,
+          review.preview?.shares,
+        );
+        setRefresh((value) => value + 1);
+        reportTransaction({
+          phase: "success",
+          detail: "Morpho Blue funds returned to your wallet.",
+          hash,
+        });
       } else await actOnQuote(review.row, review.operation);
     } catch (error) {
       reportTransaction(transactionError(error));
@@ -1237,11 +1323,19 @@ function TerminalApp({
     setQuoteOpen(true);
   }
 
+  const collateralAmount = (value: bigint) => (
+    <TokenAmount
+      exact={formatUnits(value, deployment.collateralDecimals)}
+      symbol={deployment.collateralSymbol}
+    />
+  );
   const quoteAmount = (value: bigint) =>
     `${display(value, deployment.loanDecimals, true)} ${deployment.loanSymbol}`;
-  let hero: { label: string; amount: string; symbol: string } | undefined;
-  const cancellingQuote =
-    review?.kind === "quote" && review.operation !== "withdraw-blue";
+  let hero: TransactionHero | undefined;
+  const cancellationReview =
+    review?.kind === "quote" && review.operation !== "withdraw-blue"
+      ? review
+      : undefined;
   const positionReview = review?.kind === "position" ? review : undefined;
   const managingPosition = positionReview?.holding.side === "borrow";
   const manageTab =
@@ -1251,7 +1345,9 @@ function TerminalApp({
           positionReview?.operation === "withdraw"
         ? "remove-collateral"
         : "repayment";
-  const positionControlsDisabled = !!pending || transaction.phase !== "review";
+  const positionCheck = positionReview?.positionCheck;
+  const positionControlsDisabled =
+    !!pending || !!positionCheck || transaction.phase !== "review";
   const positionUnavailable =
     !!positionReview &&
     (((positionReview.operation === "repay" ||
@@ -1294,6 +1390,10 @@ function TerminalApp({
         positionMaximum,
       )
     : 0n;
+  const releasesCollateral =
+    positionReview?.operation === "repay" &&
+    positionAmount > 0n &&
+    positionReview.holding.collateral > 0n;
   const positionShare = positionAmountShare(
     positionAmount,
     positionRangeMaximum,
@@ -1317,6 +1417,7 @@ function TerminalApp({
   let title = "";
   let warning: string | undefined =
     review?.kind === "fill" ? fillReviewNotice : undefined;
+  let warningDetail: string | undefined;
   let summary: TransactionSummaryItem[] = [];
   if (review?.kind === "fill") {
     const { row, units, assets, collateral } = review.input;
@@ -1324,7 +1425,7 @@ function TerminalApp({
     hero = {
       label: row.buy ? "Borrowing" : "Principal amount",
       amount: row.buy
-        ? formatUnits(assets, deployment.loanDecimals)
+        ? formatTokenUnits(assets, deployment.loanDecimals)
         : display(assets, deployment.loanDecimals, true),
       symbol: deployment.loanSymbol,
     };
@@ -1333,7 +1434,7 @@ function TerminalApp({
         ? [
             {
               label: "Repay at maturity",
-              value: `${formatUnits(units, deployment.loanDecimals)} ${deployment.loanSymbol}`,
+              value: `${formatTokenUnits(units, deployment.loanDecimals)} ${deployment.loanSymbol}`,
             },
           ]
         : []),
@@ -1380,12 +1481,12 @@ function TerminalApp({
       summary.push(
         {
           label: "Collateral to post",
-          value: `${formatUnits(collateral, deployment.collateralDecimals)} ${deployment.collateralSymbol}`,
+          value: collateralAmount(collateral),
         },
         {
           label: "Health factor",
           value:
-            healthFactor === null ? "Unavailable" : healthFactor.toFixed(2),
+            healthFactor === null ? "Unavailable" : formatHealth(healthFactor),
           valueClassName: getHealthFactorColor(healthFactor),
         },
       );
@@ -1415,7 +1516,7 @@ function TerminalApp({
               : "Redeemable credit",
         value:
           operation === "withdraw"
-            ? `${formatUnits(holding.collateral, deployment.collateralDecimals)} ${deployment.collateralSymbol}`
+            ? collateralAmount(holding.collateral)
             : quoteAmount(
                 operation === "repay" || operation === "repay-partial"
                   ? holding.debt
@@ -1426,13 +1527,24 @@ function TerminalApp({
     if (operation === "add-collateral" || operation === "remove-collateral") {
       summary[1] = {
         label: "Posted collateral",
-        value: `${formatUnits(holding.collateral, deployment.collateralDecimals)} ${deployment.collateralSymbol}`,
+        value: collateralAmount(holding.collateral),
       };
+    }
+    if (releasesCollateral) {
+      summary.push({
+        label: "Collateral returned to your wallet",
+        value: collateralAmount(holding.collateral),
+      });
     }
     if (!managingPosition && editingPosition && positionAmount) {
       summary.push({
         label: "Amount",
-        value: `${formatUnits(positionAmount, positionDecimals)} ${positionSymbol}`,
+        value: (
+          <TokenAmount
+            exact={formatUnits(positionAmount, positionDecimals)}
+            symbol={positionSymbol}
+          />
+        ),
       });
     }
     if (operation === "remove-collateral")
@@ -1441,7 +1553,7 @@ function TerminalApp({
   } else if (review?.kind === "match") {
     const { bid, ask, units, buyerAssets, sellerAssets } = review.match;
     const exact = (a: bigint) =>
-      formatUnits(a, deployment.loanDecimals) + " " + deployment.loanSymbol;
+      `${formatTokenUnits(a, deployment.loanDecimals)} ${deployment.loanSymbol}`;
     title = "Match signed orders";
     warning =
       "You pay Base gas. The makers settle at the lender’s tick under their signed authorizations.";
@@ -1450,25 +1562,73 @@ function TerminalApp({
       { label: "Borrower", value: ask.maker },
       { label: "Lender pays", value: exact(buyerAssets) },
       { label: "Borrower receives", value: exact(sellerAssets) },
-      { label: "Due in " + bid.tenor / DAY + " days", value: exact(units) },
+      { label: `Due in ${bid.tenor / DAY} days`, value: exact(units) },
     ];
   } else if (review?.kind === "quote") {
     const { row, operation } = review;
-    title = quoteActions[operation].title;
     if (operation !== "withdraw-blue") {
-      ({ hero, summary, warning } = quoteCancellationDetails(
+      title = quoteActions.cancel.title;
+      ({ hero, summary, warning, warningDetail } = quoteCancellationDetails(
         row,
         deployment,
         operation,
       ));
     } else {
+      title = quoteActions[operation].title;
       summary = [
-        { label: "Quote", value: short(row.id) },
-        { label: "Side", value: row.buy ? "Lend bid" : "Borrow ask" },
-        { label: "Maturity", value: rollingMaturity(row.tenor) },
+        { label: "Quote", value: <HexTooltip value={row.id} /> },
+        { label: "From", value: "Morpho Blue" },
+        {
+          label: "To",
+          value: (
+            <span>
+              Your wallet · <HexTooltip value={row.maker} />
+            </span>
+          ),
+        },
+        { label: "Withdrawal", value: "Entire available deposit" },
       ];
       warning = "The withdrawal depends on available Morpho Blue liquidity.";
     }
+  } else if (review?.kind === "blue-withdrawal") {
+    title = quoteActions["withdraw-blue"].title;
+    const { preview, previewError } = review;
+    if (!previewError) {
+      hero = {
+        label: "Estimated amount",
+        amount: formatTokenUnits(
+          preview?.assets ?? review.deposit.assets,
+          deployment.loanDecimals,
+        ),
+        symbol: deployment.loanSymbol,
+      };
+      warning = "Withdrawal depends on available Morpho Blue liquidity.";
+    }
+    summary = [
+      {
+        label: "From",
+        value: `Morpho Blue · ${networkName(deployment.network)}`,
+      },
+      {
+        label: "Blue deposit",
+        value: <HexTooltip value={review.deposit.callback} />,
+      },
+      {
+        label: "Shares",
+        valueClassName: "tabular-nums",
+        value: previewError
+          ? "Unavailable"
+          : `${(preview?.shares ?? review.deposit.shares).toLocaleString("en-US")} raw units`,
+      },
+      {
+        label: "To",
+        value: (
+          <span>
+            Your wallet · <HexTooltip value={review.recipient} />
+          </span>
+        ),
+      },
+    ];
   }
 
   const native = useLivePositions(
@@ -1476,12 +1636,87 @@ function TerminalApp({
     screen === "markets" ? account : null,
     refresh,
   );
+  async function beginBlueWithdrawal(
+    profile: Deployment,
+    marketId: Hex,
+    deposit: BlueSupplyDeposit,
+  ) {
+    if (pending) return;
+    if (!account) {
+      promptWallet();
+      return;
+    }
+    const options = blueWithdrawalQuery(profile, account, marketId, deposit);
+    const cached = cachedBlueWithdrawal(queryClient, options, deposit);
+    const action: Review = {
+      kind: "blue-withdrawal",
+      marketId,
+      deposit,
+      recipient: account,
+      preview: cached,
+    };
+    setPortfolioProfile(profile);
+    setActive(profile.id);
+    void beginReview(action);
+    if (cached) return;
+    try {
+      const preview = await queryClient.fetchQuery({
+        ...options,
+        staleTime: 0,
+      });
+      if (preview.callback.toLowerCase() !== deposit.callback.toLowerCase())
+        throw new Error("Blue funding account changed.");
+      setReview((current) =>
+        current === action ? { ...action, preview } : current,
+      );
+    } catch (error) {
+      const previewError =
+        message(error) || "Could not preview the withdrawal.";
+      setReview((current) =>
+        current === action ? { ...action, previewError } : current,
+      );
+    }
+  }
   async function beginPosition(
     profile: Deployment,
     holding: Holding,
     operation: PositionAction,
   ) {
     if (pending) return;
+    if (isLive && holding.side === "borrow") {
+      setPortfolioProfile(profile);
+      setActive(profile.id);
+      const action: Review = {
+        kind: "position",
+        holding,
+        operation,
+        positionCheck: { status: "checking" },
+      };
+      void beginReview(action);
+      try {
+        const fresh = toHolding(
+          await readPosition(profile, await acquireAccount(), holding.id),
+          profile,
+        );
+        if (fresh.side !== "borrow")
+          throw new Error("Position changed. Refresh to continue.");
+        setReview((current) =>
+          current === action
+            ? { kind: "position", holding: fresh, operation }
+            : current,
+        );
+      } catch (error) {
+        setReview((current) =>
+          current === action
+            ? {
+                ...action,
+                positionCheck: { status: "failed", detail: message(error) },
+              }
+            : current,
+        );
+      }
+      return;
+    }
     if (isLive) {
       setPending("Checking Midnight balances…");
       try {
@@ -1583,8 +1818,7 @@ function TerminalApp({
             Switch to Base
           </Button>
         )}
-        <AnvilAccountSwitcher disabled={!!pending || quoteOpen || reviewOpen} />
-        <WalletButton pending={pending} />
+        <WalletButton disabled={!!pending || quoteOpen || reviewOpen} />
       </TerminalHeader>
       <main
         className={screen === "markets" ? "trading-workspace" : "workspace"}
@@ -1600,7 +1834,10 @@ function TerminalApp({
               {...{ deployment, tenor, book, loading, error, account }}
               setTenor={setTerm}
               busy={pending}
-              onRefresh={() => setRefresh((value) => value + 1)}
+              onRefresh={() => {
+                setRefresh((value) => value + 1);
+                refreshLendFunding();
+              }}
               onCreate={openQuote}
               positionsPanel={positionPanel}
               funds={funds}
@@ -1628,6 +1865,8 @@ function TerminalApp({
             onRefresh={() => setRefresh((value) => value + 1)}
             onConnect={promptWallet}
             onPositionAction={beginPosition}
+            withdrawalProfiles={liveProfiles}
+            onBlueWithdraw={beginBlueWithdrawal}
             onQuoteAction={(profile, row, operation) => {
               setPortfolioProfile(profile);
               setActive(profile.id);
@@ -1654,18 +1893,37 @@ function TerminalApp({
       <TransactionDialog
         open={reviewOpen}
         title={title}
-        className={cancellingQuote ? "cancel-quote-dialog" : undefined}
-        confirmLabel={cancellingQuote ? title : undefined}
-        dismissLabel={cancellingQuote ? "Go back" : undefined}
+        className={
+          cancellationReview
+            ? "cancel-quote-dialog"
+            : review?.kind === "blue-withdrawal"
+              ? "blue-withdrawal-dialog"
+              : undefined
+        }
+        confirmLabel={
+          cancellationReview
+            ? quoteActions[cancellationReview.operation].title
+            : review?.kind === "blue-withdrawal"
+              ? review.preview || review.previewError
+                ? "Withdraw"
+                : "Checking…"
+              : releasesCollateral
+                ? "Repay and release collateral"
+                : undefined
+        }
+        dismissLabel={cancellationReview ? "Go back" : undefined}
         summary={summary}
         hero={hero}
         warning={warning}
+        warningDetail={warningDetail}
         state={transaction}
         chainId={deployment.chainId}
         busy={!!pending}
         actionDisabled={
           !lendFundingValid ||
+          !!positionCheck ||
           positionUnavailable ||
+          (review?.kind === "blue-withdrawal" && !review.preview) ||
           (!!editingPosition && !positionAmount)
         }
         navigation={
@@ -1719,12 +1977,62 @@ function TerminalApp({
         onClose={() => setReviewOpen(false)}
         onCloseComplete={() => setReview(undefined)}
         onConfirm={() => void confirmReview()}
-        doneLabel={review?.kind === "quote" ? "Done" : "View positions"}
+        doneLabel={
+          review?.kind === "quote" || review?.kind === "blue-withdrawal"
+            ? "Done"
+            : "View positions"
+        }
         onDone={() => {
           setReviewOpen(false);
           if (review?.kind !== "quote") setScreen("portfolio");
         }}
       >
+        {review?.kind === "blue-withdrawal" &&
+          !review.preview &&
+          (review.previewError ? (
+            <InlineNotice tone="error">{review.previewError}</InlineNotice>
+          ) : (
+            <span className="sr-only" role="status">
+              Checking the current deposit…
+            </span>
+          ))}
+        {positionCheck?.status === "checking" && (
+          <p className="position-amount-hint" role="status">
+            Checking Midnight balances…
+          </p>
+        )}
+        {positionCheck?.status === "failed" && (
+          <InlineNotice tone="error">
+            {positionCheck.detail} Close and reopen this position to try again.
+          </InlineNotice>
+        )}
+        {cancellationReview?.row.buy &&
+          cancellationReview.row.fundingSource === "blue" &&
+          transaction.phase === "review" && (
+            <Field
+              orientation="horizontal"
+              className="mt-2 min-h-10 gap-2"
+              data-disabled={!!pending}
+            >
+              <Checkbox
+                id={withdrawFundsId}
+                disabled={!!pending}
+                checked={cancellationReview.operation === "cancel-and-withdraw"}
+                onCheckedChange={(checked) =>
+                  setReview({
+                    ...cancellationReview,
+                    operation: checked ? "cancel-and-withdraw" : "cancel",
+                  })
+                }
+              />
+              <FieldLabel
+                htmlFor={withdrawFundsId}
+                className="min-h-10 cursor-pointer font-normal"
+              >
+                Withdraw Morpho Blue funds to my wallet
+              </FieldLabel>
+            </Field>
+          )}
         {review?.kind === "fill" &&
           !review.input.row.buy &&
           transaction.phase === "review" &&
@@ -1784,18 +2092,17 @@ function TerminalApp({
                   {manageTab === "remove-collateral"
                     ? "Posted collateral"
                     : "Available balance"}
-                  <span
-                    title={
-                      positionBalance !== undefined
-                        ? `${formatUnits(positionBalance, positionDecimals)} ${positionSymbol}`
-                        : undefined
-                    }
-                  >
-                    {positionBalance !== undefined
-                      ? `${display(positionBalance, positionDecimals, true)} ${positionSymbol}`
-                      : fundsLoading
-                        ? "Loading…"
-                        : "Unavailable"}
+                  <span>
+                    {positionBalance !== undefined ? (
+                      <TokenAmount
+                        exact={formatUnits(positionBalance, positionDecimals)}
+                        symbol={positionSymbol}
+                      />
+                    ) : fundsLoading ? (
+                      "Loading…"
+                    ) : (
+                      "Unavailable"
+                    )}
                   </span>
                 </p>
               }
@@ -1848,13 +2155,24 @@ function TerminalApp({
               <output htmlFor="position-action-share">{positionShare}%</output>
             </div>
             <p id="position-amount-hint" className="position-amount-hint">
-              {repayingAmount && !positionReview.holding.debt
-                ? "No outstanding debt to repay."
-                : positionReview.operation === "repay" && positionAmount
-                  ? "Repays your full outstanding debt. The current debt is checked before submission."
-                  : positionMaximum !== undefined
-                    ? `Enter an amount up to ${formatUnits(positionMaximum, positionDecimals)} ${positionSymbol}.`
-                    : `Enter the ${positionSymbol} amount to add from your wallet.`}
+              {repayingAmount && !positionReview.holding.debt ? (
+                "No outstanding debt to repay."
+              ) : releasesCollateral ? (
+                "Repays your full debt and returns all posted collateral in the same transaction."
+              ) : positionReview.operation === "repay" && positionAmount ? (
+                "Repays your full outstanding debt."
+              ) : positionMaximum !== undefined ? (
+                <>
+                  Enter an amount up to{" "}
+                  <TokenAmount
+                    exact={formatUnits(positionMaximum, positionDecimals)}
+                    symbol={positionSymbol}
+                  />
+                  .
+                </>
+              ) : (
+                `Enter the ${positionSymbol} amount to add from your wallet.`
+              )}
               {positionReview.amount && !positionAmount
                 ? ` Use a positive amount with at most ${positionDecimals} decimal places within the limit.`
                 : ""}
@@ -1876,10 +2194,9 @@ function TerminalApp({
   );
 }
 
-const root = document.getElementById("root");
-if (!root) throw new Error("Missing application root");
 const queryClient = new QueryClient();
-function Providers() {
+export default function TerminalProviders() {
+  const localWallet = isCombinedForkRoute(useSearchParams().get("chainId"));
   const [theme, setTheme] = useState<ColorMode>(() =>
     document.documentElement.dataset.theme === "dark" ? "dark" : "light",
   );
@@ -1893,36 +2210,33 @@ function Providers() {
     }
   }, [theme]);
   return (
-    <WagmiProvider config={wagmiConfig} reconnectOnMount>
-      <QueryClientProvider client={queryClient}>
-        <WalletDialogs>
-          <MotionConfig reducedMotion="user">
-            <div className="app-layout">
-              <Toaster />
-              <App
-                theme={theme}
-                toggleTheme={() =>
-                  setTheme((current) =>
-                    current === "light" ? "dark" : "light",
-                  )
-                }
-              />
-              <footer className="terminal-footer">
-                {createElement("powered-by-morpho", {
-                  theme,
-                  placement: "bottom-right",
-                })}
-              </footer>
-            </div>
-          </MotionConfig>
-        </WalletDialogs>
-      </QueryClientProvider>
-    </WagmiProvider>
+    <ClickSoundProvider>
+      <WagmiProvider
+        key={localWallet ? "fork" : "default"}
+        config={localWallet ? (forkWagmiConfig ?? wagmiConfig) : wagmiConfig}
+        reconnectOnMount
+      >
+        <QueryClientProvider client={queryClient}>
+          <WalletDialogs local={localWallet}>
+            <MotionConfig reducedMotion="user">
+              <div className="app-layout">
+                <Toaster />
+                <App
+                  theme={theme}
+                  toggleTheme={() =>
+                    setTheme((current) =>
+                      current === "light" ? "dark" : "light",
+                    )
+                  }
+                />
+                <footer className="terminal-footer">
+                  <MorphoBadge theme={theme} />
+                </footer>
+              </div>
+            </MotionConfig>
+          </WalletDialogs>
+        </QueryClientProvider>
+      </WagmiProvider>
+    </ClickSoundProvider>
   );
 }
-
-createRoot(root).render(
-  <StrictMode>
-    <Providers />
-  </StrictMode>,
-);

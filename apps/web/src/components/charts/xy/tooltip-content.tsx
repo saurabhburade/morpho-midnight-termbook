@@ -62,13 +62,16 @@ export function XYTooltipContent({
       )}
     >
       <span
-        className={cn("block text-xs font-medium", compact ? "mb-1.5" : "mb-2")}
+        className={cn(
+          "block text-label font-medium",
+          compact ? "mb-1.5" : "mb-2",
+        )}
       >
         {title}
       </span>
       <span className={cn("grid", compact ? "gap-1" : "gap-1.5")}>
         {rows.map((row) => (
-          <span key={row.id} className="flex items-center gap-2 text-[11px]">
+          <span key={row.id} className="flex items-center gap-2 text-caption">
             <span
               aria-hidden="true"
               className="h-2.5 w-1 shrink-0 rounded-full"
@@ -87,7 +90,7 @@ export function XYTooltipContent({
           </span>
         ))}
         {total !== undefined && total !== null ? (
-          <span className="mt-0.5 flex items-center gap-2 border-t border-border pt-1.5 text-[11px]">
+          <span className="mt-0.5 flex items-center gap-2 border-t border-border pt-1.5 text-caption">
             <span className="flex-1 text-muted-foreground">{t("total")}</span>
             <span className="font-mono font-medium tabular-nums">
               <Value value={total} format={formatValue} />

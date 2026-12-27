@@ -21,6 +21,10 @@ export function useLivePositions(
         throw new Error("Position chain mismatch");
       return response;
     },
+    placeholderData: (previous, query) =>
+      query?.queryKey[1] === chainId && query.queryKey[2] === account
+        ? previous
+        : undefined,
     refetchInterval: 30000,
     retry: false,
   });

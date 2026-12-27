@@ -1,4 +1,7 @@
-import { indexedPositionOpenings } from "./position-metadata.ts";
+import {
+  indexedPositionMetadata,
+  type PositionFill,
+} from "./position-metadata.ts";
 import {
   type Address,
   type Hex,
@@ -8,6 +11,7 @@ import {
 } from "viem";
 import {
   type Deployment,
+  APR_FLAG,
   NO_BLUE_MARKET,
   ORACLE_PRICE_SCALE,
   WAD,
@@ -24,9 +28,11 @@ import {
   previewMarketTerms,
   productConfig,
   settle,
-  tickPrice,
+  quotePrice,
+  aprUnits,
   unitsForCap,
 } from "../../../packages/sdk/src/index.ts";
+import { executionApr } from "../../../packages/sdk/src/yield.ts";
 import type { QuoteRepository } from "./store.ts";
 import { blueReservations, withBlueFundingLock } from "./blue-reservations.ts";
 
@@ -46,6 +52,7 @@ export type BookStatus =
   | "currently unfillable";
 
 const min = (a: bigint, b: bigint) => (a < b ? a : b);
+const LOG_PAGE = 2000n;
 const askEvent = parseAbiItem(
   "event AskMatched(bytes32 indexed askDigest, bytes32 indexed bidDigest, bytes32 indexed marketId, uint128 units, uint256 buyerAssets, uint256 sellerAssets)",
 );
@@ -260,10 +267,14 @@ export class Book {
     const signed = await this.store.get(id);
     if (!signed) return null;
     const snapshot = await this.snapshot();
-    const [state, fills] = await Promise.all([
-      this.state(id, signed, snapshot),
-      this.fills(id, snapshot.blockNumber, !signed.quote.buy),
-    ]);
+    const state = await this.state(id, signed, snapshot);
+    // Consumption never decreases, including after replenishment. Cancelled
+    // bids carry a nonzero sentinel and can still have earlier partial fills.
+    const fills = !signed.quote.buy
+      ? await this.fills(id, snapshot.blockNumber, true)
+      : state.consumed === 0n
+        ? []
+        : await this.bidFills(id, signed.quote, snapshot);
     return {
       id,
       chainId: this.deployment.chainId,
@@ -311,8 +322,16 @@ export class Book {
       )
       .sort((a, b) =>
         compareQuotes(
-          { id: a.id, buy: q.buy, unitPrice: tickPrice(a.signed.quote.tick) },
-          { id: b.id, buy: q.buy, unitPrice: tickPrice(b.signed.quote.tick) },
+          {
+            id: a.id,
+            buy: q.buy,
+            unitPrice: quotePrice(a.signed.quote.tick, q.tenor),
+          },
+          {
+            id: b.id,
+            buy: q.buy,
+            unitPrice: quotePrice(b.signed.quote.tick, q.tenor),
+          },
         ),
       );
     const checked = [];
@@ -323,9 +342,20 @@ export class Book {
       if (row.status !== "active" && row.status !== "partially filled")
         continue;
       const net = row.unitPrice - row.settlementFee;
-      const requested = q.buy && net > 0n ? ceilDiv(assets * WAD, net) : units;
+      const requested =
+        q.buy && row.tick >= APR_FLAG
+          ? aprUnits(assets, row.tick, row.tenor)
+          : q.buy && net > 0n
+            ? ceilDiv(assets * WAD, net)
+            : units;
       if (requested <= 0n || requested > row.estimatedUnits) continue;
-      const settlement = settle(q.buy, row.tick, row.settlementFee, requested);
+      const settlement = settle(
+        q.buy,
+        row.tick,
+        row.settlementFee,
+        requested,
+        row.tenor,
+      );
       const payment = q.buy ? settlement.sellerAssets : settlement.buyerAssets;
       if (payment <= 0n) continue;
       const price = q.buy
@@ -367,18 +397,33 @@ export class Book {
         quote.policyHash === policyHash,
     );
     const collateralPrice = this.readCollateralPrice(snapshot.blockNumber);
-    const [rows, price] = await Promise.all([
-      Promise.all(
-        entries.map(async ({ id, signed, publication }) => ({
-          ...(await this.state(id, signed, snapshot, collateralPrice)),
-          publishedBlock: publication?.blockNumber ?? 0n,
-          receivedAt: publication?.receivedAt ?? 0n,
-        })),
-      ),
-      collateralPrice,
-    ]);
+    const terms = previewMarketTerms(
+      this.client,
+      this.product,
+      this.deployment.tradingMarketId,
+      tenor,
+      snapshot.timestamp,
+      snapshot.blockNumber,
+    );
+    const [rows, price, { tickSpacing, settlementFee, continuousFee }] =
+      await Promise.all([
+        Promise.all(
+          entries.map(async ({ id, signed, publication }) => ({
+            ...(await this.state(id, signed, snapshot, {
+              collateralPrice,
+              terms,
+            })),
+            publishedBlock: publication?.blockNumber ?? 0n,
+            receivedAt: publication?.receivedAt ?? 0n,
+          })),
+        ),
+        collateralPrice,
+        terms,
+      ]);
     return {
       snapshot,
+      tickSpacing,
+      zeroFees: settlementFee === 0n && continuousFee === 0,
       collateralPricing:
         price === null
           ? null
@@ -417,7 +462,10 @@ export class Book {
     id: Hex,
     { quote: q }: SignedQuote,
     snapshot: Snapshot,
-    collateralPrice?: Promise<bigint | null>,
+    shared?: {
+      collateralPrice: Promise<bigint | null>;
+      terms: ReturnType<typeof previewMarketTerms>;
+    },
   ) {
     const { blockNumber, timestamp } = snapshot;
     const product = { ...productConfig(this.product), blockNumber };
@@ -472,14 +520,15 @@ export class Book {
         args: [q.maker, this.product],
       }),
       fundingRead,
-      previewMarketTerms(
-        this.client,
-        this.product,
-        q.tradingMarketId,
-        q.tenor,
-        timestamp,
-        blockNumber,
-      ),
+      shared?.terms ??
+        previewMarketTerms(
+          this.client,
+          this.product,
+          q.tradingMarketId,
+          q.tenor,
+          timestamp,
+          blockNumber,
+        ),
     ]);
     const [digest, group, consumed, remaining, cancelled, posted] =
       statusResult;
@@ -487,14 +536,16 @@ export class Book {
       throw new Error(
         "Stored quote belongs to a different product or chain ID",
       );
-    const p = prices(q.buy, q.tick, terms.settlementFee);
-    const unitPrice = tickPrice(q.tick);
+    const p = prices(q.buy, q.tick, terms.settlementFee, q.tenor);
+    const unitPrice = quotePrice(q.tick, q.tenor);
     const remainingCollateral = q.maxCollateral - posted;
     const funding = fundingResult?.assets ?? 0n;
     const makerAssets = q.buy ? min(remaining, funding) : remaining;
     let estimatedUnits = min(
       (1n << 128n) - 1n,
-      unitsForCap(makerAssets, q.buy ? p.buyer : p.seller, !q.buy),
+      q.tick >= APR_FLAG
+        ? aprUnits(makerAssets, q.tick, q.tenor)
+        : unitsForCap(makerAssets, q.buy ? p.buyer : p.seller, !q.buy),
     );
     if (!q.buy)
       estimatedUnits = min(
@@ -502,15 +553,24 @@ export class Book {
         (min(funding, remainingCollateral) * WAD) / q.collateralPerUnitWad,
       );
 
+    if (q.tick >= APR_FLAG)
+      estimatedUnits = aprUnits(
+        settle(q.buy, q.tick, 0n, estimatedUnits, q.tenor).buyerAssets,
+        q.tick,
+        q.tenor,
+      );
     const sideAmounts = settle(
       q.buy,
       q.tick,
       terms.settlementFee,
       estimatedUnits,
+      q.tenor,
     );
     let fundingStatus: string | null = null;
     if (!authorized) fundingStatus = "maker authorization missing";
-    else if (q.tick % terms.tickSpacing !== 0)
+    else if (q.tick >= APR_FLAG && (terms.settlementFee || terms.continuousFee))
+      fundingStatus = "APR settlement requires zero fees";
+    else if (q.tick < APR_FLAG && q.tick % terms.tickSpacing !== 0)
       fundingStatus = "tick outside live grid";
     else if (terms.continuousFee > q.continuousFeeCap)
       fundingStatus = "continuous fee above cap";
@@ -544,7 +604,7 @@ export class Book {
     if (!q.buy && !fundingStatus && !terms.initialized) {
       const collateral =
         deployment.market.collateralParams[deployment.wrappedIndex];
-      const oraclePrice = await (collateralPrice ??
+      const oraclePrice = await (shared?.collateralPrice ??
         this.readCollateralPrice(blockNumber));
       if (oraclePrice === null) {
         fundingStatus = "oracle price unavailable";
@@ -590,7 +650,10 @@ export class Book {
       unitPrice,
       settlementFee: terms.settlementFee,
       continuousFeeCap: q.continuousFeeCap,
-      indicatedAprWad: indicatedApr(unitPrice, q.tenor),
+      indicatedAprWad:
+        q.tick >= APR_FLAG
+          ? BigInt(q.tick - APR_FLAG) * 10n ** 14n
+          : indicatedApr(unitPrice, q.tenor),
       start: q.start,
       expiry: q.expiry,
       allowedTaker: q.allowedTaker,
@@ -632,21 +695,29 @@ export class Book {
     const { blockNumber } = await this.snapshot();
     // Indexer WalletMarket persists first observed fill time for both parties.
     // RPC logs cover index lag or an unavailable local indexer, using block time.
-    const indexed = await indexedPositionOpenings(
+    const indexed = await indexedPositionMetadata(
       this,
       wallet,
       blockNumber,
-    ).catch(() => new Map<Hex, bigint>());
+    ).catch(() => undefined);
     const timestamps = new Map<bigint, bigint>();
     const markets = new Map<
       Hex,
-      { side: "lend" | "borrow"; openedAt: bigint }
+      {
+        side: "lend" | "borrow";
+        openedAt: bigint;
+        fill: PositionFill | null;
+      }
     >();
     for (const {
       marketId,
       maker,
       taker,
       buy,
+      units,
+      tenor,
+      buyerAssets,
+      sellerAssets,
       blockNumber: fillBlock,
     } of await this.fills(undefined, blockNumber)) {
       if (
@@ -660,24 +731,29 @@ export class Book {
           ).timestamp;
           timestamps.set(fillBlock, executionTimestamp);
         }
-        const indexedOpening = indexed.get(marketId);
+        const indexedOpening = indexed?.get(marketId)?.openedAt;
         if (indexedOpening !== undefined && indexedOpening < executionTimestamp)
           executionTimestamp = indexedOpening;
         const previous = markets.get(marketId);
+        const side =
+          (maker.toLowerCase() === wallet.toLowerCase()) === buy
+            ? "lend"
+            : "borrow";
+        const assets = side === "lend" ? buyerAssets : sellerAssets;
         markets.set(marketId, {
-          side:
-            (maker.toLowerCase() === wallet.toLowerCase()) === buy
-              ? "lend"
-              : "borrow",
+          side,
           openedAt:
             previous && previous.openedAt < executionTimestamp
               ? previous.openedAt
               : executionTimestamp,
+          fill: previous
+            ? null
+            : { units, assets, apr: executionApr(units, assets, tenor) },
         });
       }
     }
     return Promise.all(
-      [...markets].reverse().map(async ([id, { side, openedAt }]) => {
+      [...markets].reverse().map(async ([id, { side, openedAt, fill }]) => {
         const current = await position(
           this.client,
           id,
@@ -685,11 +761,23 @@ export class Book {
           blockNumber,
           this.deployment.core,
         );
+        const positionSide = current.debt
+          ? "borrow"
+          : current.credit
+            ? "lend"
+            : side;
+        const units = positionSide === "borrow" ? current.debt : current.credit;
+        const matchingFill = side === positionSide && units > 0n ? fill : null;
         return {
           id,
-          side: current.debt ? "borrow" : current.credit ? "lend" : side,
+          side: positionSide,
           maturity: Number(current.market.maturity),
           openedAt: Number(openedAt),
+          principal: matchingFill?.units === units ? matchingFill.assets : null,
+          fixedApr:
+            matchingFill && units <= matchingFill.units
+              ? matchingFill.apr
+              : null,
           debt: current.debt,
           credit: current.credit,
           collateral:
@@ -702,10 +790,54 @@ export class Book {
     );
   }
 
-  async fills(id: Hex | undefined, toBlock: bigint, includeMatches = false) {
+  private async bidFills(
+    id: Hex,
+    quote: SignedQuote["quote"],
+    snapshot: Snapshot,
+  ) {
+    // Locate each signed timestamp to within one RPC page. Include the
+    // entire boundary pages so executions exactly at start or expiry survive.
+    const boundary = async (time: bigint, upper: boolean) => {
+      let low = this.fromBlock;
+      let high = snapshot.blockNumber;
+      while (high - low >= LOG_PAGE) {
+        const blockNumber = (low + high) / 2n;
+        const { timestamp } = await this.client.getBlock({ blockNumber });
+        if (timestamp < time || (upper && timestamp === time))
+          low = blockNumber;
+        else high = blockNumber;
+      }
+      return upper ? high : low;
+    };
+    const [from, to] = await Promise.all([
+      quote.start ? boundary(quote.start, false) : this.fromBlock,
+      quote.expiry < snapshot.timestamp
+        ? boundary(quote.expiry, true)
+        : snapshot.blockNumber,
+    ]);
     const events = [];
-    for (let start = this.fromBlock; start <= toBlock; start += 2000n) {
-      const end = min(start + 1999n, toBlock);
+    for (let start = from; start <= to; start += 4n * LOG_PAGE) {
+      const pages = [];
+      for (
+        let at = start;
+        at <= to && at < start + 4n * LOG_PAGE;
+        at += LOG_PAGE
+      )
+        pages.push(this.fills(id, min(at + LOG_PAGE - 1n, to), false, at));
+      events.push(...(await Promise.all(pages)).flat());
+    }
+    return events;
+  }
+
+  async fills(
+    id: Hex | undefined,
+    toBlock: bigint,
+    includeMatches = false,
+    fromBlock = this.fromBlock,
+  ) {
+    const events = [];
+    for (let start = fromBlock; start <= toBlock; start += LOG_PAGE) {
+      const end = min(start + LOG_PAGE - 1n, toBlock);
       const matches =
         includeMatches && id
           ? await this.client.getLogs({

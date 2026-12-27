@@ -18,16 +18,16 @@ export function LendRateRow({
   payment,
   total,
   tenor,
-  indicative = false,
   displayApr,
+  fixedApr,
 }: {
   deployment: Deployment;
   marketId?: string;
   payment: bigint;
   total: bigint;
   tenor: number;
-  indicative?: boolean;
   displayApr?: string;
+  fixedApr?: number;
 }) {
   const [tooltipOpen, setTooltipOpen] = useState(false);
   const client = usePublicClient({ chainId: deployment.chainId });
@@ -49,7 +49,7 @@ export function LendRateRow({
     refetchInterval: BLUE_RATE_CACHE_MS,
     retry: false,
   });
-  const fixed = executionApr(total, payment, tenor);
+  const fixed = fixedApr ?? executionApr(total, payment, tenor);
   const benchmark =
     !rate.isError &&
     rate.data &&
@@ -65,8 +65,8 @@ export function LendRateRow({
     displayApr && spread !== null
       ? `${spread >= 0 ? "+" : ""}${spread.toFixed(2)} pp spread.`
       : "",
-    indicative
-      ? "Estimated after fees; final rate may change."
+    fixedApr !== undefined
+      ? "Quote APR before settlement fees."
       : "After fees. No compounding.",
   ]
     .filter(Boolean)

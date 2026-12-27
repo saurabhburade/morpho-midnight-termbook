@@ -6,24 +6,28 @@ import {
   zeroAddress,
   hashTypedData,
 } from "viem";
+import chains from "../../../packages/sdk/chains.json" with { type: "json" };
 import { marketId, networks } from "../../../packages/sdk/src/chain.ts";
-import { POLICY_HASH } from "../../../packages/sdk/src/quote.ts";
+import {
+  address,
+  BASE_TICK_PRODUCT,
+  POLICY_HASH,
+} from "../../../packages/sdk/src/quote.ts";
 import { readClient } from "../../../packages/sdk/src/read-client.ts";
 import type { Deployment } from "./market";
 import { configuredMarkets, compatibleBook } from "./market-catalog";
 import type { WalletSession } from "./wallet-config";
 
-export const baseProduct = "0x818950783F5E8135Eab848a695518763c24e9625";
-const runtime =
-  "0x559a8996616b956bafc15c1fc0a042b85ce51b7a4dee4cf9de9d96b41dac1c16";
+const pin = chains.find((chain) => chain.chainId === 8453)?.product;
+export const baseProduct = pin?.address ? address(pin.address) : zeroAddress;
 export function canTrade(d: Deployment) {
-  if (d.chainId === 31337 || d.chainId === 31338)
-    return import.meta.env?.VITE_BASE_TRADING !== "1";
+  if (d.chainId === 31337 || d.chainId === 31338) return true;
   return (
-    import.meta.env?.VITE_BASE_TRADING === "1" &&
     d.chainId === 8453 &&
     d.network === "base" &&
+    baseProduct !== zeroAddress &&
     d.product === baseProduct &&
+    !!d.supportsExactApr === (baseProduct !== BASE_TICK_PRODUCT) &&
     d.core.toLowerCase() === networks.base.core.toLowerCase() &&
     d.policyHash === POLICY_HASH &&
     d.blueMarketId === d.tradingMarketId &&
@@ -85,8 +89,9 @@ export async function verifyBase(reader: PublicClient) {
   ]);
   if (
     !code ||
-    keccak256(code) !== runtime ||
-    block.number < 74577535n ||
+    !pin?.fromBlock ||
+    keccak256(code) !== pin.runtimeHash ||
+    block.number < BigInt(pin.fromBlock) ||
     Math.abs(Date.now() / 1000 - Number(block.timestamp)) > 90
   )
     throw new Error("Base product code or latest block could not be verified.");

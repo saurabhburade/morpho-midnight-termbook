@@ -7,8 +7,8 @@ import {
   defineChain,
   getAddress,
 } from "viem";
-import { base, mainnet } from "viem/chains";
-import { createConfig, createConnector, http } from "wagmi";
+import { base } from "viem/chains";
+import { createConfig, createConnector, createStorage, http } from "wagmi";
 import { injected } from "wagmi/connectors";
 import { request } from "./market";
 import { networkIcons } from "./network-icons";
@@ -18,8 +18,11 @@ import {
   RPC_READ_METHODS,
 } from "../../../packages/sdk/src/rpc-batch.ts";
 
+export const combinedFork = process.env.NEXT_PUBLIC_ETHEREUM_FORK === "1";
 export const anvilEnabled =
-  import.meta.env.DEV && import.meta.env.VITE_ANVIL_WALLET === "1";
+  combinedFork ||
+  (process.env.NODE_ENV === "development" &&
+    process.env.NEXT_PUBLIC_ANVIL_WALLET === "1");
 export const localChain = defineChain({
   id: 31337,
   name: "Ethereum Anvil",
@@ -38,7 +41,7 @@ export type WalletSession = {
   provider: Pick<EIP1193Provider, "request">;
 };
 const forkChain =
-  import.meta.env.VITE_FORK_NETWORK === "base" ? localBase : localChain;
+  process.env.NEXT_PUBLIC_FORK_NETWORK === "base" ? localBase : localChain;
 const sessionKey = "midnight-anvil-connected";
 
 function anvilWallet() {
@@ -134,14 +137,14 @@ function anvilWallet() {
   });
 }
 
-const projectId = import.meta.env.VITE_WALLETCONNECT_PROJECT_ID?.trim() ?? "";
-const publicChains = [base, mainnet] as const;
+const projectId =
+  process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID?.trim() ?? "";
+const publicChains = [base] as const;
 const publicTransports = {
   [base.id]: http(undefined, { batch: RPC_BATCH }),
-  [mainnet.id]: http(undefined, { batch: RPC_BATCH }),
 };
 const adapter =
-  !anvilEnabled && /^[0-9a-f]{32}$/i.test(projectId)
+  (!anvilEnabled || combinedFork) && /^[0-9a-f]{32}$/i.test(projectId)
     ? new WagmiAdapter({
         projectId,
         networks: [...publicChains],
@@ -161,7 +164,6 @@ const appKitOptions: AppKitOptions | undefined = adapter
       defaultNetwork: base,
       chainImages: {
         [base.id]: networkIcons.base,
-        [mainnet.id]: networkIcons.ethereum,
       },
       metadata: {
         name: "Midnight",
@@ -232,22 +234,41 @@ if (walletModal) {
   });
 }
 
+export const forkWagmiConfig = anvilEnabled
+  ? createConfig({
+      chains: [forkChain, ...publicChains],
+      connectors: combinedFork ? [anvilWallet()] : [anvilWallet(), injected()],
+      multiInjectedProviderDiscovery: !combinedFork,
+      ...(combinedFork
+        ? { storage: createStorage({ key: "midnight-anvil" }) }
+        : {}),
+      batch: { multicall: READ_MULTICALL },
+      ssr: true,
+      transports: {
+        ...publicTransports,
+        [localChain.id]: http(
+          forkChain === localChain ? "/api/dev/rpc" : undefined,
+          { batch: RPC_BATCH },
+        ),
+        [localBase.id]: http(
+          forkChain === localBase ? "/api/dev/rpc" : undefined,
+          { batch: RPC_BATCH },
+        ),
+      },
+    })
+  : undefined;
+
 export const wagmiConfig =
   adapter?.wagmiConfig ??
+  (combinedFork ? undefined : forkWagmiConfig) ??
   createConfig({
-    chains: anvilEnabled ? [forkChain, ...publicChains] : publicChains,
-    connectors: anvilEnabled ? [anvilWallet(), injected()] : [injected()],
+    chains: publicChains,
+    connectors: [injected()],
     batch: { multicall: READ_MULTICALL },
     ssr: true,
-    transports: {
-      ...publicTransports,
-      [localChain.id]: http(
-        anvilEnabled && forkChain === localChain ? "/api/dev/rpc" : undefined,
-        { batch: RPC_BATCH },
-      ),
-      [localBase.id]: http(
-        anvilEnabled && forkChain === localBase ? "/api/dev/rpc" : undefined,
-        { batch: RPC_BATCH },
-      ),
-    },
+    transports: publicTransports,
   });
+
+export function isCombinedForkRoute(chainId: string | null) {
+  return combinedFork && (chainId === String(localChain.id) || chainId === "1");
+}

@@ -23,7 +23,8 @@ export function projectedPosition(
 ) {
   return {
     collateral:
-      action === "withdraw"
+      action === "withdraw" ||
+      (action === "repay" && assets > 0n && assets === position.debt)
         ? 0n
         : action === "add-collateral"
           ? position.collateral + assets

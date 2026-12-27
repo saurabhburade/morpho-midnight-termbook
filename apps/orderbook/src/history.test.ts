@@ -25,6 +25,7 @@ function historyBook() {
     {
       network: "ethereum",
       chainId: 31337,
+      supportsExactApr: true,
       product: zeroAddress,
       core: address(fixture.core),
       blue: address(fixture.blue),

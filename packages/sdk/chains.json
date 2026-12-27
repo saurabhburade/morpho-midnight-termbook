@@ -24,8 +24,12 @@
       "env": "BASE_INDEXER_URL"
     },
     "product": {
-      "address": "0x818950783F5E8135Eab848a695518763c24e9625",
-      "fromBlock": 74577535
+      "address": "0xa5D28dABE32e72E2136E5693719197E41958b5fE",
+      "fromBlock": 75789337,
+      "runtimeHash": "0x417e9777016d236de9825adfc45b78239eb2f408530b710445604f3f0f5d79e4",
+      "transaction": "0xec6b337eae9b867bfea0020adb18b2f0b0d55db442e08894741ddab595f59f1a",
+      "resolver": "0x9906a88d4F11Bd15Dc49960be4512fE834C38b7A",
+      "resolverRuntimeHash": "0x346f74614feaab6e69c38e2d70394444f51b3f67905f09a356c118f883af9311"
     },
     "blueMarketIds": [
       "0x8793cf302b8ffd655ab97bd1c695dbd967807e8367a65cb2f4edaf1380ba1bda",

@@ -10,7 +10,14 @@ import {
 import type { Deployment } from "./market";
 import type { WalletSession } from "./wallet-config";
 import type { TransactionState } from "./transaction";
-import { fillQuote, manageQuote, publishQuote } from "./wallet";
+import * as baseTrading from "./base-trading";
+import {
+  fillQuote,
+  manageQuote,
+  publishQuote,
+  previewBlueSupplyWithdrawal,
+  withdrawBlueSupply,
+} from "./wallet";
 
 const state = vi.hoisted(() => ({
   balance: 0n,
@@ -271,7 +278,10 @@ beforeEach(() => {
     }),
   );
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 test("Blue market lending confirms an exact withdrawal before submitting the fill", async () => {
   const progress: TransactionState[] = [];
@@ -361,6 +371,54 @@ const walletLimit = {
   collateralPerUnitWad: 0n,
   maxCollateral: "",
 } as const;
+
+test.each([
+  [true, "7.00", 700],
+  [false, "3.00", 300],
+] as const)(
+  "signs the entered 30-day APR on Anvil for buy=%s",
+  async (buy, apr, aprBps) => {
+    state.simulate.mockResolvedValue({
+      result: { tickSpacing: 4, continuousFee: 0 },
+    });
+    state.balance = 5000n;
+    await publishQuote(
+      deployment,
+      session,
+      {
+        ...walletLimit,
+        buy,
+        apr,
+        funding: buy ? "blue" : "wallet",
+        maxCollateral: buy ? "" : "0.000000000000002",
+        collateralPerUnitWad: buy ? 0n : 10n ** 18n,
+        reviewedTick: 32768 + aprBps,
+      },
+      () => {},
+    );
+    expect(state.sign.mock.calls[0][0].message).toMatchObject({ aprBps });
+    expect(state.sign.mock.calls[0][0].message).not.toHaveProperty("tick");
+  },
+);
+
+test("a stale tick-based review requires a fresh review before funding or signing", async () => {
+  state.balance = 5000n;
+  state.available = "0";
+  await expect(
+    publishQuote(
+      deployment,
+      session,
+      {
+        ...walletLimit,
+        apr: "7.00",
+        reviewedTick: 4404,
+      },
+      () => {},
+    ),
+  ).rejects.toThrow("Review the quote again");
+  expect(state.writes).toEqual([]);
+  expect(state.sign).not.toHaveBeenCalled();
+});
 
 test("wallet limits deposit into the selected Blue market before publishing a Blue-backed quote", async () => {
   state.balance = 5000n;
@@ -681,6 +739,98 @@ test("a reverted cancellation never submits a Blue withdrawal", async () => {
     ),
   ).rejects.toThrow("reverted");
   expect(state.writes).toEqual(["setConsumed"]);
+});
+
+test("a reviewed Base withdrawal goes directly to wallet confirmation with the reviewed shares", async () => {
+  const live = {
+    ...deployment,
+    chainId: 8453,
+    network: "base",
+    lltv: "860000000000000000",
+    oracle: addr(14),
+  } as const;
+  state.verified = {
+    ...state.verified,
+    market: {
+      loanToken: live.loanToken,
+      collateralParams: [{ lltv: BigInt(live.lltv), oracle: live.oracle }],
+    },
+  };
+  state.quoteCancelled = true;
+  state.callback = source.callback;
+  vi.spyOn(baseTrading, "canTrade").mockReturnValue(true);
+  vi.spyOn(baseTrading, "checkSession").mockResolvedValue(undefined);
+  vi.spyOn(baseTrading, "verifyBase").mockResolvedValue(undefined);
+  vi.spyOn(baseTrading, "baseReader").mockReturnValue({
+    getChainId: async () => 8453,
+    readContract: state.read,
+    simulateContract: state.simulate,
+    waitForTransactionReceipt: state.receipt,
+  } as unknown as ReturnType<typeof baseTrading.baseReader>);
+  const confirmPopup = vi.fn(() => false);
+  vi.stubGlobal("window", { confirm: confirmPopup });
+  const deposit = {
+    factory: addr(13),
+    salt: source.salt,
+    callback: source.callback,
+    shares: 3000n,
+    assets: 2000n,
+  };
+  const progress: TransactionState[] = [];
+
+  await expect(
+    previewBlueSupplyWithdrawal(live, account, live.tradingMarketId, deposit),
+  ).resolves.toEqual({
+    assets: 2000n,
+    shares: 3000n,
+    callback: source.callback,
+  });
+  expect(baseTrading.baseReader).toHaveBeenCalledOnce();
+  expect(baseTrading.checkSession).not.toHaveBeenCalled();
+  expect(state.simulate.mock.calls[0][0]).toMatchObject({
+    functionName: "withdraw",
+    account,
+    args: [{}, 0n, 3000n, source.callback, account],
+  });
+  expect(state.writes).toEqual([]);
+
+  await expect(
+    withdrawBlueSupply(
+      live,
+      session,
+      live.tradingMarketId,
+      deposit,
+      (step) => progress.push(step),
+      3000n,
+    ),
+  ).resolves.toBe(id(1));
+  expect(confirmPopup).not.toHaveBeenCalled();
+  expect(state.writes).toEqual(["withdraw"]);
+  expect(state.write.mock.calls[0][0].args).toEqual([
+    {},
+    0n,
+    3000n,
+    source.callback,
+    account,
+  ]);
+  expect(progress).toContainEqual(
+    expect.objectContaining({
+      phase: "signing",
+      detail: expect.stringContaining("0.002 USDC"),
+    }),
+  );
+
+  await expect(
+    withdrawBlueSupply(
+      live,
+      session,
+      live.tradingMarketId,
+      deposit,
+      () => {},
+      2000n,
+    ),
+  ).rejects.toThrow("deposit shares changed");
+  expect(state.writes).toEqual(["withdraw"]);
 });
 
 test("withdrawal waits for a current funding snapshot and respects other quotes sharing the deposit", async () => {

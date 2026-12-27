@@ -1,36 +1,79 @@
 import { formatUnits } from "viem";
 import { borrowLltv, collateralForDebt, maxBorrowBps } from "./borrow-health";
-import { ceilDiv } from "../../../packages/sdk/src/math.ts";
-import type { Book, Deployment, QuoteDraft } from "./market";
-import { WAD } from "../../../packages/sdk/src/quote.ts";
-import { amount, DAY } from "./market";
+import {
+  ceilDiv,
+  indicatedApr,
+  limitPriceCode,
+  aprUnits,
+  settle,
+  tickPrice,
+  unitsForCap,
+} from "../../../packages/sdk/src/math.ts";
+import type { Book, Deployment, QuoteInput } from "./market";
+import {
+  APR_FLAG,
+  CANCELLATION,
+  WAD,
+} from "../../../packages/sdk/src/quote.ts";
+import { amount } from "./market";
 
-export function quoteEstimate(
-  cap: string,
-  apr: string,
+export function limitQuoteTerms(
+  { cap, apr, buy }: Pick<QuoteInput, "cap" | "apr" | "buy">,
   tenor: number,
   decimals: number,
+  book: Book | null,
+  chainId = 1,
+  supportsExactApr = false,
 ) {
-  const principal = amount(cap, decimals);
   if (
-    principal <= 0n ||
-    !/^\d+(\.\d{1,8})?$/.test(apr) ||
-    !Number.isSafeInteger(tenor) ||
-    tenor <= 0
+    !book?.tickSpacing ||
+    book.snapshot.stale ||
+    !/^\d+(\.\d{1,8})?$/.test(apr)
   )
     return null;
 
-  const termRate = (amount(apr, 16) * BigInt(tenor)) / BigInt(365 * DAY);
-  const interest = (principal * termRate) / WAD;
+  let tick: number;
+  try {
+    tick = limitPriceCode(
+      chainId,
+      amount(apr, 16),
+      tenor,
+      book.tickSpacing,
+      buy,
+      supportsExactApr,
+    );
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    return null;
+  }
+  const capAssets = amount(cap, decimals);
+  if (tick >= APR_FLAG) {
+    if (book.zeroFees === false) return null;
+    const units = aprUnits(capAssets, tick, tenor);
+    return {
+      tick,
+      apr: Number(apr),
+      estimate:
+        capAssets < CANCELLATION && units <= CANCELLATION
+          ? maturityEstimate(capAssets, units)
+          : null,
+    };
+  }
+  const price = tickPrice(tick);
+  let units = unitsForCap(capAssets, price, !buy);
+  if (units > CANCELLATION) units = CANCELLATION;
+  const { buyerAssets, sellerAssets } = settle(buy, tick, 0n, units);
   return {
-    principal,
-    interest,
-    total: principal + interest,
-    roi: Number(termRate) / 1e16,
+    tick,
+    apr: Number(indicatedApr(price, tenor)) / 1e16,
+    estimate:
+      capAssets < CANCELLATION
+        ? maturityEstimate(buy ? buyerAssets : sellerAssets, units)
+        : null,
   };
 }
 
-export function marketBorrowEstimate(principal: bigint, total: bigint) {
+export function maturityEstimate(principal: bigint, total: bigint) {
   if (principal <= 0n) return null;
   const interest = total - principal;
   return {
@@ -44,18 +87,11 @@ export function marketBorrowEstimate(principal: bigint, total: bigint) {
 // Quote rates are collateral raw units per 1,000 whole debt units.
 // Match the contract's two upward roundings, including for 8-decimal tokens.
 export function collateralDraft(
-  draft: QuoteDraft,
-  tenor: number,
+  estimate: ReturnType<typeof maturityEstimate>,
   deployment: Pick<Deployment, "loanDecimals" | "collateralDecimals">,
   book: Book | null,
   collateral?: string,
 ) {
-  const estimate = quoteEstimate(
-    draft.cap ?? "",
-    draft.apr ?? "",
-    tenor,
-    deployment.loanDecimals,
-  );
   const price = BigInt(book?.collateralPricing?.price ?? 0);
   const bps = maxBorrowBps(borrowLltv(book?.collateralPricing));
   if (

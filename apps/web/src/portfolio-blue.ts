@@ -1,10 +1,18 @@
 import { type Address, type Hex, type PublicClient, zeroAddress } from "viem";
+import { canTrade } from "./base-trading";
 import { blueAbi, blueFactoryAbi } from "../../../packages/sdk/src/blue.ts";
 import { blueSupplyApr, readAccruedBlueMarket } from "./blue-supply-rate";
 import { configuredToken } from "./market-catalog";
 import { type Deployment, type QuoteRow, request, short } from "./market";
 
-type BlueSource = {
+export type BlueFundingQuote = Pick<
+  Deployment,
+  "product" | "tradingMarketId" | "collateralSymbol"
+> &
+  Pick<QuoteRow, "id" | "tenor">;
+
+export type BlueSource = {
+  quotes?: BlueFundingQuote[];
   profile: Pick<
     Deployment,
     | "chainId"
@@ -25,7 +33,16 @@ export type BlueSupplyPosition = {
     Pick<Deployment, "wrappedCollateral" | "collateralSymbol">;
   assets: bigint;
   apr: number;
-  fundedCallbacks: Address[];
+  deposits: BlueSupplyDeposit[];
+};
+
+export type BlueSupplyDeposit = Pick<
+  BlueSource,
+  "salt" | "factory" | "quotes"
+> & {
+  callback: Address;
+  shares: bigint;
+  assets: bigint;
 };
 
 async function readBlueSupplyPosition(
@@ -40,29 +57,41 @@ async function readBlueSupplyPosition(
     client,
   );
   const callbacks = await Promise.all(
-    sources.map(({ factory, salt }) =>
-      client.readContract({
+    sources.map(async ({ factory, salt, quotes }) => ({
+      quotes,
+      factory,
+      salt,
+      callback: await client.readContract({
         address: factory,
         abi: blueFactoryAbi,
         functionName: "callbackOf",
         args: [wallet, salt],
         blockNumber,
       }),
-    ),
+    })),
   );
+  const byCallback = Map.groupBy(callbacks, ({ callback }) =>
+    callback.toLowerCase(),
+  );
+  byCallback.delete(zeroAddress);
   const balances = await Promise.all(
-    [...new Set(callbacks)]
-      .filter((callback) => callback !== zeroAddress)
-      .map(async (callback) => {
-        const [shares] = await client.readContract({
-          address: blue,
-          abi: blueAbi,
-          functionName: "position",
-          args: [marketId, callback],
-          blockNumber,
-        });
-        return { callback, assets: market.toSupplyAssets(shares) };
-      }),
+    Array.from(byCallback.values(), async (entries) => {
+      const [deposit] = entries;
+      const quotes = entries.flatMap((entry) => entry.quotes ?? []);
+      const [shares] = await client.readContract({
+        address: blue,
+        abi: blueAbi,
+        functionName: "position",
+        args: [marketId, deposit.callback],
+        blockNumber,
+      });
+      return {
+        ...deposit,
+        quotes,
+        shares,
+        assets: market.toSupplyAssets(shares),
+      };
+    }),
   );
   const assets = balances.reduce((sum, balance) => sum + balance.assets, 0n);
   if (!assets) return null;
@@ -81,32 +110,79 @@ async function readBlueSupplyPosition(
     },
     assets,
     apr: blueSupplyApr(market),
-    fundedCallbacks: balances
-      .filter((balance) => balance.assets > 0n)
-      .map(({ callback }) => callback),
+    deposits: balances.filter((balance) => balance.assets > 0n),
   };
+}
+
+function usesDeposit(marketId: Hex, callback: Address, quote: QuoteRow) {
+  return (
+    quote.buy &&
+    quote.fundingSource === "blue" &&
+    marketId.toLowerCase() === quote.blueMarketId?.toLowerCase() &&
+    callback.toLowerCase() === quote.fundingCallback?.toLowerCase()
+  );
+}
+
+function isOpen(quote: QuoteRow) {
+  return (
+    !["cancelled", "expired", "exhausted"].includes(quote.status) &&
+    BigInt(quote.remaining) > 0n
+  );
+}
+
+// One withdrawable balance per callback. Quote budgets can share that balance.
+export function blueDepositRows(
+  position: BlueSupplyPosition,
+  groups: { profile: Deployment; quotes?: QuoteRow[] }[],
+) {
+  const scoped = groups.filter(
+    ({ profile }) => profile.chainId === position.profile.chainId,
+  );
+  const withdrawalProfile = scoped.find(
+    ({ profile }) =>
+      profile.tradingMarketId.toLowerCase() ===
+        position.marketId.toLowerCase() && canTrade(profile),
+  )?.profile;
+  return position.deposits.map((deposit) => {
+    const quotes = new Map(
+      (deposit.quotes ?? []).map((quote) => [quote.id.toLowerCase(), quote]),
+    );
+    let inUse = false;
+    for (const { profile, quotes: rows } of scoped) {
+      for (const quote of rows ?? []) {
+        if (
+          !usesDeposit(position.marketId, deposit.callback, quote) &&
+          !quotes.has(quote.id.toLowerCase())
+        )
+          continue;
+        if (isOpen(quote)) inUse = true;
+        quotes.set(quote.id.toLowerCase(), {
+          id: quote.id,
+          product: profile.product,
+          tradingMarketId: profile.tradingMarketId,
+          collateralSymbol: profile.collateralSymbol,
+          tenor: quote.tenor,
+        });
+      }
+    }
+    return {
+      deposit,
+      quotes: Array.from(quotes.values()),
+      withdrawalProfile: inUse ? undefined : withdrawalProfile,
+    };
+  });
 }
 
 export function quoteFundingApr(
   quote: QuoteRow,
   positions: BlueSupplyPosition[],
 ) {
-  if (
-    !quote.buy ||
-    quote.fundingSource !== "blue" ||
-    ["cancelled", "expired", "exhausted"].includes(quote.status) ||
-    BigInt(quote.remaining) <= 0n
-  )
-    return null;
-  const market = quote.blueMarketId?.toLowerCase();
-  const callback = quote.fundingCallback?.toLowerCase();
+  if (!isOpen(quote)) return null;
   return (
-    positions.find(
-      (position) =>
-        position.marketId.toLowerCase() === market &&
-        position.fundedCallbacks.some(
-          (funded) => funded.toLowerCase() === callback,
-        ),
+    positions.find((position) =>
+      position.deposits.some(({ callback }) =>
+        usesDeposit(position.marketId, callback, quote),
+      ),
     )?.apr ?? null
   );
 }
@@ -116,6 +192,7 @@ export async function readPortfolioBlueSupply(
   wallet: Address,
   client: PublicClient | undefined,
   signal: AbortSignal,
+  onSources?: (sources: BlueSource[]) => void,
 ) {
   const { chainId: sourceChain, sources } = await request<{
     chainId: number;
@@ -132,6 +209,8 @@ export async function readPortfolioBlueSupply(
   if (!sources.length) return { positions: [], unavailable: false };
   if (!client) throw new Error("Blue funding RPC unavailable");
 
+  signal.throwIfAborted();
+  onSources?.(sources);
   const byMarket = new Map<string, BlueSource[]>();
   for (const source of sources) {
     const key = source.marketId.toLowerCase();

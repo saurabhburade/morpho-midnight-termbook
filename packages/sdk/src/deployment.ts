@@ -7,7 +7,12 @@ import {
   zeroAddress,
 } from "viem";
 import { readBlueMarket } from "./blue.ts";
-import { POLICY_HASH, fixedHex } from "./quote.ts";
+import {
+  BASE_TICK_PRODUCT,
+  POLICY_HASH,
+  fixedHex,
+  usesExactApr,
+} from "./quote.ts";
 import { type Network, marketId, networks, productConfig } from "./chain.ts";
 
 export type DeploymentSelection = {
@@ -69,6 +74,12 @@ export async function readDeployment(
     await readProduct(client, selection);
   const call = productConfig(selection.product);
   const tradingMarketId = fixedHex(selection.tradingMarketId, 32);
+  // Only the new Base product has this selector. RPC errors must stop signing.
+  const supportsExactApr =
+    chainId === 8453 &&
+    selection.product.toLowerCase() !== BASE_TICK_PRODUCT.toLowerCase()
+      ? await client.readContract({ ...call, functionName: "supportsExactApr" })
+      : usesExactApr(chainId);
   const params = await readBlueMarket(client, blue, tradingMarketId);
   const wrapped = params.collateralToken;
   const market = await client.readContract({
@@ -126,6 +137,7 @@ export async function readDeployment(
   return {
     network: selection.network,
     product: selection.product,
+    supportsExactApr,
     chainId,
     core,
     blueFactory,

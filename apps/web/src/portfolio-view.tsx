@@ -1,9 +1,17 @@
 import { useLivePositions, liveHoldings } from "./live-positions";
-import { liveChain } from "./market";
+import { formatHealth, liveChain } from "./market";
 import { walletQuotes } from "./wallet-quotes";
 import { getHealthFactorColor } from "./borrow-health";
-import { PositionsTable, QuotesTable } from "./account-tables";
-import { readPortfolioBlueSupply } from "./portfolio-blue";
+import {
+  PositionsTable,
+  QuotesTable,
+  type BlueWithdrawalAction,
+} from "./account-tables";
+import {
+  blueWithdrawalQuery,
+  prefetchBlueWithdrawals,
+} from "./blue-withdrawal";
+import { blueDepositRows, readPortfolioBlueSupply } from "./portfolio-blue";
 import {
   Tooltip,
   TooltipContent,
@@ -33,6 +41,7 @@ import { AssetFilter } from "./asset-filter";
 import {
   portfolioAssetOptions,
   cumulativeHealth,
+  isClosedQuote,
   openQuoteCounts,
 } from "./portfolio";
 import {
@@ -43,8 +52,13 @@ import {
 import { portfolioUsd, usdLabel } from "./portfolio";
 import { useEffect, useId, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
-import { Check, Copy, ExternalLink, Info, RefreshCw } from "lucide-react";
-import { skipToken, useQuery } from "@tanstack/react-query";
+import { Check, Copy, Info, RefreshCw, ScanSearch } from "lucide-react";
+import {
+  skipToken,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { usePublicClient } from "wagmi";
 import type { Address } from "viem";
 import {
@@ -76,16 +90,19 @@ export function PortfolioView({
   deployment,
   account,
   registryLoading = false,
+  withdrawalProfiles,
   refreshKey,
   busy,
   onRefresh,
   onConnect,
   onQuoteAction,
   onPositionAction,
+  onBlueWithdraw,
 }: {
   deployment: Pick<Deployment, "chainId">;
   account: Address | null;
   registryLoading?: boolean;
+  withdrawalProfiles?: Deployment[];
   refreshKey: number;
   busy: string;
   onRefresh: () => void;
@@ -100,6 +117,7 @@ export function PortfolioView({
     holding: Holding,
     operation: PositionAction,
   ) => void;
+  onBlueWithdraw?: BlueWithdrawalAction;
 }) {
   const live = liveChain(deployment.chainId);
   const native = useLivePositions(
@@ -108,6 +126,8 @@ export function PortfolioView({
     refreshKey,
   );
   const client = usePublicClient({ chainId: deployment.chainId });
+  const queryClient = useQueryClient();
+  const canWithdraw = !!onBlueWithdraw && !busy;
   const blue = useQuery({
     queryKey: [
       "portfolio-blue-supply",
@@ -117,9 +137,29 @@ export function PortfolioView({
     ],
     queryFn:
       account && !registryLoading
-        ? ({ signal }) =>
-            readPortfolioBlueSupply(deployment.chainId, account, client, signal)
+        ? ({ signal, queryKey }) =>
+            readPortfolioBlueSupply(
+              deployment.chainId,
+              account,
+              client,
+              signal,
+              canWithdraw &&
+                withdrawalProfiles &&
+                !queryClient.getQueryData(queryKey)
+                ? (sources) =>
+                    prefetchBlueWithdrawals(
+                      queryClient,
+                      account,
+                      sources,
+                      withdrawalProfiles,
+                    )
+                : undefined,
+            )
         : skipToken,
+    placeholderData: (previous, query) =>
+      query?.queryKey[1] === deployment.chainId && query.queryKey[2] === account
+        ? previous
+        : undefined,
     refetchInterval: 30_000,
     retry: false,
   });
@@ -146,9 +186,14 @@ export function PortfolioView({
           .map(async (profile) => {
             type WireHolding = Omit<
               Holding,
-              "debt" | "credit" | "collateral" | "redeemable"
+              "debt" | "credit" | "collateral" | "redeemable" | "principal"
             > &
-              Record<"debt" | "credit" | "collateral" | "redeemable", string>;
+              Record<
+                "debt" | "credit" | "collateral" | "redeemable",
+                string
+              > & {
+                principal?: string | null;
+              };
             const [rows, books] = await Promise.all([
               live
                 ? Promise.resolve([] as WireHolding[])
@@ -171,6 +216,7 @@ export function PortfolioView({
                 ...p,
                 debt: BigInt(p.debt),
                 credit: BigInt(p.credit),
+                principal: p.principal == null ? null : BigInt(p.principal),
                 collateral: BigInt(p.collateral),
                 redeemable: BigInt(p.redeemable),
               })),
@@ -187,12 +233,42 @@ export function PortfolioView({
     refetchInterval: 30_000,
     retry: false,
   });
+  // Once the books arrive, keep only withdrawable deposits warm.
+  const withdrawals = [];
+  if (account && canWithdraw && portfolio.data) {
+    for (const position of bluePositions) {
+      for (const { deposit, withdrawalProfile } of blueDepositRows(
+        position,
+        portfolio.data,
+      )) {
+        if (!withdrawalProfile) continue;
+        withdrawals.push({
+          deposit,
+          query: blueWithdrawalQuery(
+            withdrawalProfile,
+            account,
+            position.marketId,
+            deposit,
+          ),
+        });
+      }
+    }
+  }
+  const checks = useQueries({ queries: withdrawals.map(({ query }) => query) });
+  const checkingWithdrawals = new Set(
+    withdrawals
+      .filter((_, i) => checks[i].isLoading)
+      .map(({ deposit }) => deposit),
+  );
+
   const groups = (portfolio.data ?? []).map((g) =>
     live ? { ...g, positions: liveHoldings(g.profile, native.data) } : g,
   );
   const positionsLoading =
     !!account &&
     (portfolio.isFetching || blue.isFetching || (live && native.isFetching));
+  const refreshDisabled =
+    registryLoading || !account || !!busy || positionsLoading;
   const initialLoading =
     !!account && (portfolio.isPending || (live && native.isPending));
   const filters = { loan: loanFilter, collateral: collateralFilter };
@@ -244,7 +320,7 @@ export function PortfolioView({
   const reducedMotion = useReducedMotion();
   useEffect(() => {
     if (!copiedAddress) return;
-    const timer = window.setTimeout(() => setCopiedAddress(null), 10_000);
+    const timer = window.setTimeout(() => setCopiedAddress(null), 5_000);
     return () => window.clearTimeout(timer);
   }, [copiedAddress]);
   const explorer =
@@ -291,9 +367,7 @@ export function PortfolioView({
               <>
                 <Tooltip>
                   <TooltipTrigger
-                    render={
-                      <Button variant="outline" size="icon" className="p-2" />
-                    }
+                    render={<Button variant="outline" size="icon" />}
                     aria-label={
                       copiedAccount === account
                         ? "Address copied"
@@ -352,7 +426,7 @@ export function PortfolioView({
                         )
                       }
                     >
-                      <ExternalLink aria-hidden="true" />
+                      <ScanSearch aria-hidden="true" />
                     </TooltipTrigger>
                   ) : (
                     <TooltipTrigger
@@ -361,7 +435,7 @@ export function PortfolioView({
                       closeOnClick={false}
                       aria-label={explorerReason}
                     >
-                      <ExternalLink aria-hidden="true" />
+                      <ScanSearch aria-hidden="true" />
                     </TooltipTrigger>
                   )}
                   <TooltipContent>{explorerReason}</TooltipContent>
@@ -372,20 +446,27 @@ export function PortfolioView({
                 Connect wallet
               </Button>
             )}
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={
-                registryLoading || !account || !!busy || positionsLoading
-              }
-              onClick={onRefresh}
-            >
-              <RefreshCw
-                data-icon="inline-start"
-                className={positionsLoading ? "spin" : undefined}
-              />
-              Refresh
-            </Button>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={refreshDisabled}
+                    focusableWhenDisabled
+                  />
+                }
+                onClick={onRefresh}
+              >
+                <RefreshCw
+                  aria-hidden="true"
+                  data-icon="inline-start"
+                  className={positionsLoading ? "spin" : undefined}
+                />
+                Refresh
+              </TooltipTrigger>
+              <TooltipContent>Refresh portfolio</TooltipContent>
+            </Tooltip>
           </div>
         </div>
         <div className="portfolio-details">
@@ -399,6 +480,7 @@ export function PortfolioView({
                 {[
                   ["positions", "Positions"],
                   ["quotes", "Quotes"],
+                  ["activity", "Activity"],
                 ].map(([value, label]) => (
                   <TabsTrigger
                     key={value}
@@ -424,8 +506,8 @@ export function PortfolioView({
                 <dd>
                   {registryLoading || valuationLoading || blueLoading ? (
                     <Skeleton className="h-7 w-28" aria-hidden="true" />
-                  ) : blueUnavailable ? (
-                    usdLabel(null)
+                  ) : ready && (blueUnavailable || dollars.lent === null) ? (
+                    "Unavailable"
                   ) : (
                     totalLabel(dollars.lent)
                   )}
@@ -479,7 +561,7 @@ export function PortfolioView({
                   {registryLoading || valuationLoading ? (
                     <Skeleton className="h-7 w-16" aria-hidden="true" />
                   ) : ready && health !== null ? (
-                    health.toFixed(2)
+                    formatHealth(health)
                   ) : (
                     "0.00"
                   )}
@@ -637,10 +719,12 @@ export function PortfolioView({
                     <PositionsTable
                       rows={native.isError ? [] : positionRows}
                       bluePositions={blueRows}
+                      checkingWithdrawals={checkingWithdrawals}
                       groups={groups}
                       prices={prices}
                       busy={busy}
                       onAction={onPositionAction}
+                      onBlueWithdraw={onBlueWithdraw}
                       label="Portfolio positions"
                       emptyMessage={
                         allPositionRows.length || bluePositions.length
@@ -654,42 +738,61 @@ export function PortfolioView({
                 </Card>
               ) : null}
             </TabsContent>
-            <TabsContent value="quotes">
-              {account && portfolio.isError && !portfolio.data ? (
-                <InlineNotice tone="error">
-                  Could not load your quotes. Refresh to try again.
-                </InlineNotice>
-              ) : initialLoading ? (
-                <PortfolioTableSkeleton view="quotes" />
-              ) : !account ? (
-                <div className="account-quotes-empty">
-                  <Button onClick={onConnect}>Connect wallet</Button>
-                </div>
-              ) : (
-                <Card className="portfolio-table-card gap-0 py-0">
-                  <CardHeader className="sr-only">
-                    <CardTitle>Quotes</CardTitle>
-                    <CardDescription>
-                      Your signed quotes across assets and rolling tenors.
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent className="p-0">
-                    <QuotesTable
-                      rows={quoteRows}
-                      bluePositions={blue.isError ? [] : bluePositions}
-                      busy={busy}
-                      onAction={onQuoteAction}
-                      label="Portfolio quotes"
-                      emptyMessage={
-                        groups.some((group) => group.quotes.length)
-                          ? "No quotes match these assets."
-                          : undefined
-                      }
-                    />
-                  </CardContent>
-                </Card>
-              )}
-            </TabsContent>
+            {["quotes", "activity"].map((view) => {
+              const activity = view === "activity";
+              return (
+                <TabsContent key={view} value={view}>
+                  {account && portfolio.isError && !portfolio.data ? (
+                    <InlineNotice tone="error">
+                      Could not load your quotes. Refresh to try again.
+                    </InlineNotice>
+                  ) : initialLoading ? (
+                    <PortfolioTableSkeleton view="quotes" />
+                  ) : !account ? (
+                    <div className="account-quotes-empty">
+                      <Button onClick={onConnect}>Connect wallet</Button>
+                    </div>
+                  ) : (
+                    <Card className="portfolio-table-card gap-0 py-0">
+                      <CardHeader className="sr-only">
+                        <CardTitle>
+                          {activity ? "Activity" : "Quotes"}
+                        </CardTitle>
+                        <CardDescription>
+                          Your signed quotes across assets and rolling tenors.
+                        </CardDescription>
+                      </CardHeader>
+                      <CardContent className="p-0">
+                        <QuotesTable
+                          rows={quoteRows.filter(
+                            ({ quote }) => isClosedQuote(quote) === activity,
+                          )}
+                          bluePositions={blue.isError ? [] : bluePositions}
+                          busy={busy}
+                          onAction={onQuoteAction}
+                          label={
+                            activity
+                              ? "Portfolio quote activity"
+                              : "Portfolio quotes"
+                          }
+                          emptyMessage={
+                            groups.some((group) =>
+                              group.quotes.some(
+                                (q) => isClosedQuote(q) === activity,
+                              ),
+                            )
+                              ? "No quotes match these assets."
+                              : activity
+                                ? "No closed quotes yet."
+                                : "No open quotes yet."
+                          }
+                        />
+                      </CardContent>
+                    </Card>
+                  )}
+                </TabsContent>
+              );
+            })}
           </Tabs>
         </div>
       </section>

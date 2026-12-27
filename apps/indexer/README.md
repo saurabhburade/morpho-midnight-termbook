@@ -1,6 +1,6 @@
 # TermProduct indexer
 
-An Envio HyperIndex 3 app for `TermProduct.Filled` events. Envio supplies Postgres storage, checkpoint recovery, reorg rollback and a Hasura GraphQL API. Handlers write only Envio entities so derived activity rolls back with its source events.
+An Envio HyperIndex 3 app for `TermProduct.Filled` and `TermProduct.ExactAprFilled` events. Envio supplies Postgres storage, checkpoint recovery, reorg rollback and a Hasura GraphQL API. Handlers write only Envio entities so derived activity rolls back with its source events.
 
 ## Base mainnet
 
@@ -30,7 +30,7 @@ With the example environment, Hasura is at <http://localhost:8081> and GraphQL a
 
 In the Envio dashboard, set **Indexer Directory** to `./apps/indexer` and **Git Release Branch** to `main`. Leave **Config File** at the default `config.yaml`. Existing deployments can continue using the identical `config.base.cloud.yaml`. The indexer pins `envio` to `3.20.0` in its own `package.json`. The runtime imports, schema and event ABI live under `apps/indexer`, which can be installed independently with Envio Cloud's pnpm `10.32.0`. [Envio Cloud deployment requirements](https://docs.envio.dev/docs/HyperIndex/hosted-service-deployment)
 
-The Cloud config indexes `TermProduct.Filled` on chain `8453` from block `74577535` at `0x818950783F5E8135Eab848a695518763c24e9625`. It backfills and follows the Base head with HyperSync, with reorg rollback enabled. Envio Cloud supplies HyperSync access and this config needs no dashboard variables. For a configurable Base indexer, use `config.base.yaml` and set `ENVIO_BASE_PRODUCT_ADDRESS` and `ENVIO_BASE_FROM_BLOCK` together to change the product. Set `ENVIO_API_TOKEN` in the indexer environment when running HyperSync locally or self-hosting. [Envio data sources and tokens](https://docs.envio.dev/docs/HyperIndex/hypersync)
+The Cloud config indexes `TermProduct.Filled` and `TermProduct.ExactAprFilled` on chain `8453` from block `75789337` at `0xa5D28dABE32e72E2136E5693719197E41958b5fE`. It backfills and follows the Base head with HyperSync, with reorg rollback enabled. Envio Cloud supplies HyperSync access and this config needs no dashboard variables. For a configurable Base indexer, use `config.base.yaml` and set `ENVIO_BASE_PRODUCT_ADDRESS` and `ENVIO_BASE_FROM_BLOCK` together to change the product. Set `ENVIO_API_TOKEN` in the indexer environment when running HyperSync locally or self-hosting. [Envio data sources and tokens](https://docs.envio.dev/docs/HyperIndex/hypersync)
 
 From the repository root, run `pnpm --filter @term/indexer check:base` to generate types for the deployable config and typecheck the runtime handlers. Run `pnpm indexer:check` for that check and the offline handler suite. See the [deployment runbook](../../docs/base-poc.md#2-envio-cloud-for-enabled-products) for wiring the GraphQL endpoint into the quote book.
 
@@ -57,6 +57,7 @@ Both configs enable reorg rollback with a 200-block depth. HyperSync supplies at
 | Entity           | Meaning                                                                                                                      |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `Fill`           | One execution log with digest, group, market ID, parties, side, tenor, maturity, raw amounts and transaction/block metadata. |
+| `ExactAprFill`   | Programmatic full fill with principal, maturity amount and parties. Included in product, wallet and maturity totals.         |
 | `Product`        | Execution count and timestamps across markets. Volumes require asset scoping.                                                |
 | `QuoteActivity`  | Cumulative fills and maker-side assets consumed across all maturities of a quote.                                            |
 | `MaturityMarket` | Cumulative activity for a market, including all rolling tenors observed at its maturity.                                     |
@@ -66,11 +67,13 @@ Every entity is per chain (`disable_default_cross_chain: true`). Envio adds `cha
 
 All amounts and timestamps use `BigInt`; assets remain in raw loan-token units. For a lend bid (`buy=true`), the maker is the lender and maker usage is `buyerAssets`. For a borrow ask, the maker is the borrower and usage is `sellerAssets`.
 
-These entities describe **historical execution**, not current debt, credit, collateral, remaining quote capacity or cancellation status. TermProduct does not emit a cancellation event. Read those values through the SDK/core as the quote book already does. Signed quote caps, prices and funding mode are not present in `Filled` and are not inferred.
+These entities describe **historical execution**, not current debt, credit, collateral, remaining quote capacity or cancellation status. These handlers do not track cancellations. Read those values through the SDK/core as the quote book already does. Signed quote caps, prices and funding mode are not present in `Filled` and are not inferred.
 
-The quote book reads product RPC logs by default. To use the local Anvil indexer for history, set `INDEXER_URL` to its GraphQL endpoint in the repository's root `.env` and set `INDEXER_ADMIN_SECRET` if required by Hasura. The local Base launcher can also use its dedicated indexer and falls back to RPC when that index is unavailable or out of date. Hosted Envio endpoints use the optional Fly settings in the [deployment runbook](../../docs/base-poc.md#2-envio-cloud-for-enabled-products).
+The quote book reads product RPC logs by default. For a standalone book started with `pnpm book`, set `INDEXER_URL` to the local Anvil indexer's GraphQL endpoint in `apps/orderbook/.env` and set `INDEXER_ADMIN_SECRET` if required by Hasura. The bundled `pnpm dev:fork` launcher accepts those settings from its shell environment. The local Base launcher can also use its dedicated indexer and falls back to RPC when that index is unavailable or out of date. Hosted Envio endpoints use the optional Fly settings in the [deployment runbook](../../docs/base-poc.md#2-envio-cloud-for-enabled-products).
 
 `Fill.lendApy` and `Fill.borrowApy` store compounded annualized rates in percent from the executed amounts. The quote book also stores offchain publication metadata: server receipt time, observed chain timestamp and block number. It exposes that metadata as `publications` alongside the timestamped fills; these are distinct clocks on a simulated Anvil history.
+
+Programmatic fills have no trading market ID or shared order-book group. They stay separate from `QuoteActivity` and the chart.
 
 The chart's lend series uses filled lend bids (`buy=true`, buyer assets); its borrow series uses filled borrow asks (`buy=false`, seller assets). Each interval uses the last executed rate for that side. It starts at 0% before the first observed fill in the window, then holds the previous rate flat until another fill changes it. The tooltip shows the actual last fill time for each side. Unfilled quotes are excluded from the yield chart. Legacy quote files without publication metadata remain readable and have no invented publication timestamp.
 

@@ -48,6 +48,7 @@ export function PortfolioTableSkeleton({
   const table = (
     <Table
       className={`portfolio-table portfolio-${view}-table`}
+      data-show-rate={showPositionRate || undefined}
       aria-label={`Loading ${view}`}
       aria-busy="true"
     >
@@ -70,18 +71,18 @@ export function PortfolioTableSkeleton({
               <TableCell key={column}>
                 {index === 0 ? (
                   <div className="portfolio-table-asset">
-                    <Skeleton className="size-6 rounded-full" />
-                    <div className="flex flex-col gap-2">
-                      <Skeleton className="h-4 w-16" />
-                      <Skeleton className="h-3 w-24" />
+                    <Skeleton className="size-6 shrink-0 rounded-full" />
+                    <div className="flex min-w-0 flex-col gap-2">
+                      <Skeleton className="h-4 w-16 max-w-full" />
+                      <Skeleton className="h-3 w-24 max-w-full" />
                     </div>
                   </div>
                 ) : index === columns.length - 1 ? (
-                  <Skeleton className="ml-auto h-8 w-20 rounded-full" />
+                  <Skeleton className="ml-auto h-8 w-20 max-w-full rounded-full" />
                 ) : (
                   <div className="flex flex-col gap-2">
-                    <Skeleton className="h-4 w-24" />
-                    <Skeleton className="h-3 w-16" />
+                    <Skeleton className="h-4 w-24 max-w-full" />
+                    <Skeleton className="h-3 w-16 max-w-full" />
                   </div>
                 )}
               </TableCell>

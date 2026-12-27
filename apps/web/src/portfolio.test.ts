@@ -3,6 +3,7 @@ import {
   portfolioTotals,
   portfolioAssetOptions,
   cumulativeHealth,
+  isClosedQuote,
   openQuoteCounts,
   portfolioUsd,
   usdAmount,
@@ -209,7 +210,16 @@ it("values token decimals correctly, sums USD across assets and marks incomplete
   const positions = portfolioPositions([
     {
       profile,
-      positions: [{ ...position, id: "0x01", maturity: 100, redeemable: 0n }],
+      positions: [
+        {
+          ...position,
+          id: "0x01",
+          side: "lend",
+          principal: 1_000_000n,
+          maturity: 100,
+          redeemable: 0n,
+        },
+      ],
     },
     {
       profile: btc,
@@ -217,6 +227,8 @@ it("values token decimals correctly, sums USD across assets and marks incomplete
         {
           ...position,
           id: "0x02",
+          side: "lend",
+          principal: 1_000_000n,
           maturity: 100,
           collateral: 100000000n,
           redeemable: 0n,
@@ -232,19 +244,60 @@ it("values token decimals correctly, sums USD across assets and marks incomplete
   expect(portfolioUsd(positions, prices)).toEqual({
     collateral: 102000,
     debt: 1.98,
-    lent: 3.96,
+    lent: 1.98,
   });
   prices.delete("0x03");
   expect(portfolioUsd(positions, prices)).toEqual({
     collateral: null,
     debt: 1.98,
-    lent: 3.96,
+    lent: 1.98,
   });
   expect(usdAmount(1n, 8, { usd: 100000, decimals: 18 })).toBeNull();
   expect(usdAmount(0n, 8, undefined)).toBe(0);
   expect(
     usdAmount(1000000n, 6, { usd: 1, decimals: 6, expiresAt: 0 }),
   ).toBeNull();
+});
+
+it("adds Blue supply to lending principal and requires principal for open fixed credit", () => {
+  const lender: Holding = {
+    id: "0x01",
+    side: "lend",
+    maturity: 100,
+    credit: 100_537_291n,
+    principal: 100_000_000n,
+    debt: 0n,
+    collateral: 0n,
+    redeemable: 0n,
+  };
+  const borrower: Holding = {
+    ...lender,
+    id: "0x02",
+    side: "borrow",
+    credit: 0n,
+    debt: 50_500_000n,
+    principal: 50_000_000n,
+  };
+  const prices = new Map([[profile.loanToken, { usd: 1, decimals: 6 }]]);
+  const blue = [
+    {
+      profile,
+      marketId: "0x03" as const,
+      assets: 200_010_000n,
+      apr: 5.28,
+      deposits: [],
+    },
+  ];
+  const value = (positions: Holding[]) =>
+    portfolioUsd(portfolioPositions([{ profile, positions }]), prices, blue);
+
+  expect(value([lender, borrower])).toEqual({
+    collateral: 0,
+    debt: 50.5,
+    lent: 300.01,
+  });
+  expect(value([{ ...lender, principal: null }, borrower]).lent).toBeNull();
+  expect(value([borrower]).lent).toBe(200.01);
 });
 
 it("multi-select filters use OR within each asset and AND across loan/collateral, with chain-aware identities", () => {
@@ -370,4 +423,18 @@ it("open quote counts distinguish lending/borrowing without closed or duplicate 
       { profile, quotes: rows },
     ]),
   ).toEqual({ lend: 1, borrow: 1, total: 2 });
+});
+
+it("keeps actionable quotes separate from closed quote activity", () => {
+  for (const status of ["cancelled", "expired", "exhausted"])
+    expect(isClosedQuote({ status })).toBe(true);
+  for (const status of [
+    "active",
+    "future",
+    "partially filled",
+    "currently unfillable",
+  ])
+    expect(isClosedQuote({ status })).toBe(false);
+  expect(isClosedQuote({ status: "exhausted", revolving: true })).toBe(false);
+  expect(isClosedQuote({ status: "cancelled", revolving: true })).toBe(true);
 });

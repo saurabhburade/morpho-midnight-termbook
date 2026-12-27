@@ -58,6 +58,7 @@ async function setup(sql = false) {
   const directory = await mkdtemp(join(tmpdir(), "blue-reservations-"));
   directories.push(directory);
   const deployment: Deployment = {
+    supportsExactApr: true,
     network: "ethereum",
     chainId: 31337,
     product: addr(8),
@@ -216,7 +217,7 @@ test("portfolio funding sources deduplicate archived and active quotes for the w
     }),
   );
   await book.store.archiveExpired(state.now);
-  await put(other, signed());
+  const liveId = await put(other, signed({ tenor: 7776000 }));
   await put(other, signed({ maker: addr(90), salt: id(91) }));
   await put(other, signed({ blueMarketId: NO_BLUE_MARKET, salt: id(92) }));
   const server = createBookServer(
@@ -244,12 +245,24 @@ test("portfolio funding sources deduplicate archived and active quotes for the w
           marketId,
           salt,
           profile: expect.any(Object),
+          quotes: expect.arrayContaining([
+            expect.objectContaining({
+              id: liveId,
+              product: other.product,
+              tradingMarketId: other.deployment.tradingMarketId,
+              tenor: 7776000,
+            }),
+            expect.objectContaining({ product: book.product, tenor: 2592000 }),
+          ]),
         },
         {
           factory: book.deployment.blueFactory,
           marketId,
           salt: archiveOnlySalt,
           profile: expect.any(Object),
+          quotes: [
+            expect.objectContaining({ product: book.product, tenor: 2592000 }),
+          ],
         },
       ]),
     });

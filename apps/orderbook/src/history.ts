@@ -10,7 +10,7 @@ import {
 import {
   address,
   fixedHex,
-  tickPrice,
+  quotePrice,
   uint,
 } from "../../../packages/sdk/src/index.ts";
 import { executionApy } from "../../../packages/sdk/src/yield.ts";
@@ -178,7 +178,7 @@ export async function productHistory(
                 blockNumber: publication.blockNumber,
                 quotedApy: executionApy(
                   10n ** 18n,
-                  tickPrice(quote.tick),
+                  quotePrice(quote.tick, tenor),
                   tenor,
                 ),
               },

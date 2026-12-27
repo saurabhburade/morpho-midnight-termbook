@@ -3,7 +3,7 @@ import {
   resolveChains,
 } from "../../../packages/sdk/src/chain-config.ts";
 import { createClient } from "@libsql/client";
-import { zeroAddress } from "viem";
+import { keccak256, zeroAddress } from "viem";
 import {
   address,
   uint,
@@ -95,6 +95,12 @@ export function hostedConfig(
       archiveRpcUrls,
       fromBlock: block,
       blueMarketIds,
+      runtimeHash:
+        settings.runtimeHash &&
+        settings.address &&
+        address(settings.address) === address(product)
+          ? settings.runtimeHash
+          : undefined,
       indexerUrl:
         indexerUrl ??
         (!localBase && env.INDEXER_URL
@@ -151,6 +157,14 @@ export async function hostedBooks(env = process.env, localBase = false) {
       const block = await client.getBlock();
       if (block.number < profile.fromBlock)
         throw new Error("Product deployment block is in the future");
+      if (profile.runtimeHash) {
+        const code = await client.getCode({
+          address: profile.product,
+          blockNumber: block.number,
+        });
+        if (!code || keccak256(code) !== profile.runtimeHash)
+          throw new Error("Product runtime differs from configured deployment");
+      }
       const prefix = `${profile.chainId}/${profile.product.toLowerCase()}/v4/${POLICY_HASH}/`;
       const active = await LibsqlStore.outstandingMarkets(
         db,

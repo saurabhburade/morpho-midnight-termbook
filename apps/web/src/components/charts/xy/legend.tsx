@@ -27,7 +27,7 @@ export function XYLegend({
     <ul
       aria-label={label}
       className={cn(
-        "flex flex-wrap items-center gap-x-1 gap-y-1 text-xs",
+        "flex flex-wrap items-center gap-x-1 gap-y-1 text-label",
         className,
       )}
     >

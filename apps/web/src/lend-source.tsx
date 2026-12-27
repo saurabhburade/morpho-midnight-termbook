@@ -2,13 +2,14 @@ import { useState } from "react";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { formatUnits, zeroAddress, type Address, type Hex } from "viem";
 import { RadioCards } from "@/components/radio-cards";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   type LendSource,
   availableWalletFunds,
   readBlueFunding,
   walletLimitFunds,
 } from "./blue-funding";
-import { request, type Deployment } from "./market";
+import { display, request, type Deployment } from "./market";
 
 export type { LendSource } from "./blue-funding";
 
@@ -19,7 +20,6 @@ export function useLendSource({
   tenor,
   balance,
   enabled,
-  refreshKey,
   newSalt,
   initialSource = "wallet",
   initialSalt,
@@ -32,7 +32,6 @@ export function useLendSource({
   tenor: number;
   balance?: bigint;
   enabled: boolean;
-  refreshKey?: string;
   newSalt?: Hex;
   initialSource?: "wallet" | "blue";
   initialSalt?: Hex;
@@ -54,7 +53,12 @@ export function useLendSource({
   const setSalt = (salt: Hex) => setChoice((value) => ({ ...value, salt }));
   const active = enabled && !!account && deployment.tenors.includes(tenor);
   const wallet = useQuery({
-    queryKey: ["lend-wallet-reserved", deployment.id, account, refreshKey],
+    queryKey: [
+      "lend-wallet-reserved",
+      deployment.chainId,
+      deployment.id,
+      account,
+    ],
     queryFn: active
       ? ({ signal }) =>
           request<{ reserved: string; balanceReserved?: string }>(
@@ -69,11 +73,11 @@ export function useLendSource({
   const blue = useQuery({
     queryKey: [
       "lend-blue-balances",
+      deployment.chainId,
       deployment.id,
       account,
       blueMarket,
       tenor,
-      refreshKey,
       newSalt,
     ],
     queryFn:
@@ -193,18 +197,34 @@ export function LendSourcePicker({
 }) {
   const value = (amount?: bigint | string) => {
     if (amount === undefined) return "0.00";
-    const [whole, fraction = ""] = formatUnits(
-      BigInt(amount),
-      deployment.loanDecimals,
-    ).split(".");
-    return `${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${fraction.padEnd(2, "0")} ${deployment.loanSymbol}`;
+    const raw = BigInt(amount);
+    const { loanDecimals, loanSymbol } = deployment;
+    const label = display(raw, loanDecimals, true);
+    return (
+      <span title={`${formatUnits(raw, loanDecimals)} ${loanSymbol}`}>
+        {label} {loanSymbol}
+      </span>
+    );
   };
+  const blueBalance = funding.blue.isLoading ? (
+    <>
+      <Skeleton
+        className="h-4 w-20 bg-muted-foreground/20"
+        aria-hidden="true"
+      />
+      <span className="sr-only">Checking Blue balance</span>
+    </>
+  ) : funding.blue.isError ? (
+    "Unavailable"
+  ) : (
+    value(funding.blueAvailable)
+  );
   return (
     <RadioCards
       label="Lend from"
       options={[
         { value: "wallet", label: "Wallet", detail: value(funding.balance) },
-        { value: "blue", label: "Blue", detail: value(funding.blueAvailable) },
+        { value: "blue", label: "Blue", detail: blueBalance },
       ]}
       value={funding.source}
       disabled={busy}

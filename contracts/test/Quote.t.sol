@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 pragma solidity 0.8.34;
 
+import {ExactAprSettlement} from "../src/ExactAprSettlement.sol";
 import {TermProduct} from "../src/TermProduct.sol";
 import {IMidnight, Market} from "midnight/interfaces/IMidnight.sol";
 import {IdLib} from "midnight/libraries/IdLib.sol";
@@ -46,6 +47,27 @@ contract QuoteTest is QuoteSetup {
         _eq(keccak256(abi.encode(product.marketAt(TRADE, 90 days, TIME))), keccak256(abi.encode(expected)));
         Market memory source = product.resolver().resolve(TRADE);
         _eq(source.chainId, 31337);
+    }
+
+    function testAprOnlyOnBaseAndLocalSigningChains() public {
+        TermProduct.Quote memory q = _quote(true);
+        q.tick = 0x8000 + 800;
+        require(!product.supportsExactApr());
+        bytes memory sig = _signature(q);
+        vm.expectRevert(TermProduct.InvalidTick.selector);
+        product.validateQuote(q, sig);
+        vm.expectRevert();
+        ExactAprSettlement(address(product)).exactQuoteClosed(bytes32(0));
+
+        vm.chainId(31338);
+        require(product.supportsExactApr());
+        bytes memory local = _signature(q);
+        product.validateQuote(q, local);
+        vm.chainId(8453);
+        require(product.supportsExactApr());
+        vm.expectRevert();
+        product.validateQuote(q, local);
+        product.validateQuote(q, _signature(q));
     }
 
     function testBadWindowAndUnsupportedTenor() public {

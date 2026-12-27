@@ -179,6 +179,15 @@ export function portfolioAssetOptions(
   );
 }
 export type QuoteSort = "created" | "expiry" | "tenor";
+// Exhausted revolving bids can reopen when principal is redeemed.
+export function isClosedQuote(quote: Pick<QuoteRow, "status" | "revolving">) {
+  return (
+    quote.status === "cancelled" ||
+    quote.status === "expired" ||
+    (quote.status === "exhausted" && !quote.revolving)
+  );
+}
+
 export function portfolioQuotes(
   groups: { profile: Deployment; quotes: QuoteRow[] }[],
   filters: AssetFilters,
@@ -255,22 +264,24 @@ export function portfolioUsd(
     lent: 0,
   };
   for (const { profile, position } of rows) {
+    const loanPrice = prices.get(profile.loanToken.toLowerCase());
+    const lentPrincipal =
+      position.credit === 0n
+        ? 0n
+        : position.side === "lend"
+          ? position.principal
+          : null;
     const values = {
       collateral: usdAmount(
         position.collateral,
         profile.collateralDecimals,
         prices.get(profile.wrappedCollateral.toLowerCase()),
       ),
-      debt: usdAmount(
-        position.debt,
-        profile.loanDecimals,
-        prices.get(profile.loanToken.toLowerCase()),
-      ),
-      lent: usdAmount(
-        position.credit,
-        profile.loanDecimals,
-        prices.get(profile.loanToken.toLowerCase()),
-      ),
+      debt: usdAmount(position.debt, profile.loanDecimals, loanPrice),
+      lent:
+        lentPrincipal == null
+          ? null
+          : usdAmount(lentPrincipal, profile.loanDecimals, loanPrice),
     };
     for (const kind of ["collateral", "debt", "lent"] as const) {
       const value = values[kind];
@@ -291,7 +302,7 @@ export function portfolioUsd(
 }
 export function usdLabel(value: number | null) {
   return value === null
-    ? "USD value unavailable"
+    ? "0.00"
     : new Intl.NumberFormat("en-US", {
         style: "currency",
         currency: "USD",

@@ -210,13 +210,13 @@ export function MarketLineChart(
       <LineChartTooltip>
         {({ category, index, rows }) => (
           <div className="w-60 space-y-2">
-            <p className="text-xs font-medium">{category}</p>
+            <p className="text-label font-medium">{category}</p>
             {rows.map((row) => {
               const side = row.id as "lend" | "borrow";
               const lastFill = samples[index]?.lastFillAt[side];
               return (
                 <div key={row.id} className="space-y-0.5">
-                  <div className="flex items-center gap-2 text-xs">
+                  <div className="flex items-center gap-2 text-label">
                     <span
                       className="h-2.5 w-1 rounded-full"
                       style={{ backgroundColor: row.color }}
@@ -228,7 +228,7 @@ export function MarketLineChart(
                       {formatApr(row.value ?? 0)}
                     </span>
                   </div>
-                  <p className="pl-3 text-[10px] text-muted-foreground">
+                  <p className="pl-3 text-caption text-muted-foreground">
                     {lastFill === null || lastFill === undefined
                       ? "No fills yet in this window"
                       : `${fillTimeLabel.format(new Date(lastFill * 1000))} UTC`}

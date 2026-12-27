@@ -1,6 +1,9 @@
 import { once } from "node:events";
 import { expect, test } from "vitest";
-import { zeroAddress } from "viem";
+import chainsConfig from "../../../packages/sdk/chains.json" with {
+  type: "json",
+};
+import { getAddress, zeroAddress } from "viem";
 import { hostedConfig, hostedBooks } from "./hosted.ts";
 import { createBookServer } from "./server.ts";
 
@@ -156,10 +159,12 @@ test("the bundled Base book starts with the local launcher and minimal Fly setti
   expect(local.origin).toBe("http://127.0.0.1:5173");
   expect(local.chains.map((c) => c.chainId)).toEqual([8453, 1]);
   expect(local.profiles).toHaveLength(1);
+  const pin = chainsConfig.find((c) => c.chainId === 8453)?.product;
   expect(local.profiles[0]).toMatchObject({
     chainId: 8453,
-    product: "0x818950783F5E8135Eab848a695518763c24e9625",
-    fromBlock: 74577535n,
+    product: getAddress(pin?.address ?? ""),
+    runtimeHash: pin?.runtimeHash,
+    fromBlock: BigInt(pin?.fromBlock ?? 0),
     rpcUrls: ["https://mainnet.base.org", "https://base-rpc.publicnode.com"],
     archiveRpcUrls: [],
     indexerUrl: undefined,

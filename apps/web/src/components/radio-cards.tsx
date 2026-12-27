@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { type ReactNode, useId } from "react";
 import { cn } from "@/lib/utils";
 
 export function RadioCards<Value extends string>({
@@ -9,7 +9,7 @@ export function RadioCards<Value extends string>({
   onChange,
 }: {
   label: string;
-  options: readonly { value: Value; label: string; detail?: string }[];
+  options: readonly { value: Value; label: string; detail?: ReactNode }[];
   value: Value;
   disabled?: boolean;
   onChange: (value: Value) => void;
@@ -19,7 +19,7 @@ export function RadioCards<Value extends string>({
     <fieldset className="space-y-2" disabled={disabled}>
       <legend
         data-slot="field-label"
-        className="text-sm font-normal text-muted-foreground"
+        className="text-label font-normal text-muted-foreground"
       >
         {label}
       </legend>
@@ -37,7 +37,7 @@ export function RadioCards<Value extends string>({
             )}
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-normal">{option.label}</span>
+              <span className="text-label font-normal">{option.label}</span>
               <input
                 type="radio"
                 className="size-3.5 shrink-0"
@@ -49,7 +49,7 @@ export function RadioCards<Value extends string>({
               />
             </div>
             {option.detail && (
-              <div className="mt-0.5 break-words text-xs font-semibold tabular-nums">
+              <div className="mt-0.5 break-words text-body font-semibold tabular-nums">
                 {option.detail}
               </div>
             )}

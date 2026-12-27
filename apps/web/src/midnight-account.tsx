@@ -1,3 +1,4 @@
+import { TokenAmount } from "@/components/detail-tooltip";
 import { useState } from "react";
 import { useAccount } from "wagmi";
 import { useQuery, skipToken } from "@tanstack/react-query";
@@ -12,7 +13,6 @@ import { expiresIn, short } from "./market";
 import { rateLabel } from "./book-depth";
 import { assetLabel, fixedApr } from "./midnight-order";
 import type { BlueMarket, MarketBook } from "./market-catalog";
-import type { Draft } from "./midnight-ticket";
 import { WAD } from "../../../packages/sdk/src/quote.ts";
 
 type Offer = {
@@ -55,14 +55,12 @@ export function MidnightAccount({
   id,
   book,
   seconds,
-  select,
 }: {
   pair?: BlueMarket;
   pending: boolean;
   id?: string;
   book?: MarketBook;
   seconds: number;
-  select: (draft: Draft) => void;
 }) {
   const { address } = useAccount();
   const [view, setView] = useState("quotes");
@@ -116,7 +114,7 @@ export function MidnightAccount({
     retry: false,
   });
   const money = (raw: string | bigint) =>
-    pair ? assetLabel(raw, pair.loan.decimals) : "0.00";
+    pair ? <TokenAmount exact={assetLabel(raw, pair.loan.decimals)} /> : "0.00";
   const query = view === "positions" ? positions : offers;
   const status = !id
     ? "No active Midnight market."
@@ -151,12 +149,15 @@ export function MidnightAccount({
             cells: [
               money(p.credit),
               money(p.debt),
-              assetLabel(
-                p.collaterals.find(
-                  (c) => c.token.toLowerCase() === pair.collateralToken,
-                )?.amount ?? "0",
-                pair.collateral.decimals,
-              ),
+              <TokenAmount
+                key="collateral"
+                exact={assetLabel(
+                  p.collaterals.find(
+                    (c) => c.token.toLowerCase() === pair.collateralToken,
+                  )?.amount ?? "0",
+                  pair.collateral.decimals,
+                )}
+              />,
             ],
           }))
       : offers.data
@@ -175,22 +176,12 @@ export function MidnightAccount({
             return {
               key: `${offer.maker}-${offer.group}-${offer.tick}-${offer.buy}`,
               cells: [
-                <button
+                <span
                   key={offer.maker}
-                  type="button"
-                  disabled={!price}
                   className={offer.buy ? "bid-text" : "ask-text"}
-                  title="Preview this amount at market prices"
-                  onClick={() =>
-                    select({
-                      side: offer.buy ? "borrow" : "lend",
-                      type: "market",
-                      value: available,
-                    })
-                  }
                 >
                   {offer.buy ? "Lend bid" : "Borrow ask"}
-                </button>,
+                </span>,
                 rateLabel(fixedApr(price, seconds)),
                 price ? available : "0.00",
                 offer.tick,

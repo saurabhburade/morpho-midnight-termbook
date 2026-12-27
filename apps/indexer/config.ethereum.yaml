@@ -13,6 +13,10 @@ contracts:
         field_selection:
           transaction_fields:
             - hash
+      - event: ExactAprFilled
+        field_selection:
+          transaction_fields:
+            - hash
 chains:
   - id: 1
     start_block: ${ENVIO_ETHEREUM_FROM_BLOCK}

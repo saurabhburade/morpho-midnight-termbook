@@ -49,6 +49,13 @@ const { url: upstream } = await forkUpstream(network);
 const webPort = Number(process.env.WEB_PORT ?? 5173);
 if (!Number.isInteger(webPort) || webPort < 1024 || webPort > 65535)
   throw new Error("Invalid WEB_PORT");
+const gatewayListenPort = Number(process.env.FORK_API_PORT ?? 0);
+if (
+  !Number.isInteger(gatewayListenPort) ||
+  gatewayListenPort < 0 ||
+  gatewayListenPort > 65535
+)
+  throw new Error("Invalid FORK_API_PORT");
 const host = "127.0.0.1";
 const dir = await mkdtemp(join(tmpdir(), "midnight-web-"));
 const ether = 10n ** 18n;
@@ -479,37 +486,34 @@ try {
   // Forward lifecycle events so expiry cleanup also runs in the fork stack.
   gateway.on("listening", () => bookServer.emit("listening"));
   gateway.on("close", () => bookServer.emit("close"));
-  const gatewayPort = await listen(gateway);
+  const gatewayPort = await listen(gateway, gatewayListenPort);
   console.log(
     `Local fork ready. Test wallet ${tester}. Use the faucet before your first fill.`,
   );
   console.log(
     `Indexer: ENVIO_CHAIN_ID=${chainId} ENVIO_RPC_URL=${rpc} ENVIO_PRODUCT_ADDRESS=${product} ENVIO_PRODUCT_FROM_BLOCK=${deployed.blockNumber}`,
   );
-  const frontend = launch(
-    "pnpm",
-    [
-      "--filter",
-      "@midnight/web",
-      "exec",
-      "vite",
-      "--port",
-      String(webPort),
-      "--strictPort",
-      ...(process.env.WEB_PORT ? ["--bypass-lock"] : []),
-    ],
-    {
-      stdio: "inherit",
-      env: {
-        ...process.env,
-        BOOK_URL: `http://${host}:${gatewayPort}`,
-        VITE_ANVIL_WALLET: "1",
-        VITE_FORK_NETWORK: network,
+  console.log(`Fork quote API: http://${host}:${gatewayPort}`);
+  if (process.env.FORK_API_ONLY === "1") {
+    await once(gateway, "close");
+  } else {
+    const frontend = launch(
+      "pnpm",
+      ["--filter", "@midnight/web", "dev", "--port", String(webPort)],
+      {
+        stdio: "inherit",
+        env: {
+          ...process.env,
+          BOOK_URL: `http://${host}:${gatewayPort}`,
+          NEXT_PUBLIC_ANVIL_WALLET: "1",
+          NEXT_PUBLIC_FORK_NETWORK: network,
+          NEXT_DIST_DIR: `.data/fork-ui-${webPort}/.next`,
+        },
       },
-    },
-  );
-  const [status] = await once(frontend, "close");
-  if (status && !stopping) process.exitCode = status;
+    );
+    const [status] = await once(frontend, "close");
+    if (status && !stopping) process.exitCode = status;
+  }
 } catch (error) {
   console.error(String(error).replaceAll(upstream, "[archive RPC]"));
   process.exitCode = 1;

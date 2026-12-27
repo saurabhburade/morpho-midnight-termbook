@@ -84,6 +84,33 @@ contract MaturityForkTest is ForkBase {
         _eq(MIDNIGHT.collateral(id, borrower, 0), 0);
     }
 
+    function testRepayAndReleaseCollateralInOneTransaction() public {
+        (Market memory market, bytes32 id) = _open();
+        uint256 borrowerLoanBefore = USD.balanceOf(borrower);
+        uint256 borrowerCollateralBefore = WRAPPED.balanceOf(borrower);
+        bytes[] memory calls = new bytes[](2);
+        calls[0] = abi.encodeCall(IMidnight.repay, (market, UNITS, borrower, address(0), ""));
+        calls[1] = abi.encodeCall(IMidnight.withdrawCollateral, (market, 0, COLLATERAL + 1, borrower, borrower));
+
+        vm.expectRevert();
+        vm.prank(borrower);
+        MIDNIGHT.multicall(calls);
+        _eq(USD.balanceOf(borrower), borrowerLoanBefore);
+        _eq(MIDNIGHT.debt(id, borrower), UNITS);
+        _eq(MIDNIGHT.collateral(id, borrower, 0), COLLATERAL);
+        _eq(MIDNIGHT.withdrawable(id), 0);
+
+        calls[1] = abi.encodeCall(IMidnight.withdrawCollateral, (market, 0, COLLATERAL, borrower, borrower));
+        vm.prank(borrower);
+        MIDNIGHT.multicall(calls);
+        _eq(USD.balanceOf(borrower), borrowerLoanBefore - UNITS);
+        _eq(WRAPPED.balanceOf(borrower), borrowerCollateralBefore + COLLATERAL);
+        _eq(MIDNIGHT.debt(id, borrower), 0);
+        _eq(MIDNIGHT.collateral(id, borrower, 0), 0);
+        _eq(MIDNIGHT.credit(id, lender), UNITS);
+        _eq(MIDNIGHT.withdrawable(id), UNITS);
+    }
+
     function testUnmodifiedOracleHealthyAtBoundaryAndOverdueIncentiveRamp() public {
         (Market memory market, bytes32 id) = _open();
         require(MIDNIGHT.isHealthy(market, id, borrower));

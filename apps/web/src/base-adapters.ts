@@ -58,6 +58,8 @@ export function savedTerms(d: Deployment, account: Address) {
 type Row = {
   id: Hex;
   openedAt: number;
+  fixedApr?: number | null;
+  principal?: string | null;
   maturity: number;
   loanToken: Address;
   credit: string;
@@ -90,6 +92,8 @@ export function liveHoldings(profile: Deployment, data?: Positions): Holding[] {
       return {
         id: row.id,
         openedAt: row.openedAt,
+        fixedApr: row.fixedApr,
+        principal: row.principal == null ? null : BigInt(row.principal),
         maturity: row.maturity,
         side: BigInt(row.debt) || collateral ? "borrow" : "lend",
         credit: BigInt(row.credit),

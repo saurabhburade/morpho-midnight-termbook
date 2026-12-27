@@ -2,6 +2,8 @@ import { expect, test } from "vitest";
 import { getAddress, zeroAddress } from "viem";
 import {
   WAD,
+  APR_FLAG,
+  quotePrice,
   settle,
   tickPrice,
   unitsForCap,
@@ -79,4 +81,31 @@ test("skip self, restricted, unfunded, wrong side, different tenor and non-cross
       { ...ask, allowedTaker: bid.maker },
     ),
   ).toBeGreaterThan(0n);
+});
+
+test("APR matching uses the bid APR, respecting principal and collateral limits", () => {
+  const at = (bps: number) => ({
+    tick: APR_FLAG + bps,
+    unitPrice: quotePrice(APR_FLAG + bps, bid.tenor),
+  });
+  const lender = { ...bid, ...at(800), estimatedUnits: 100657535n };
+  const borrower = {
+    ...ask,
+    ...at(900),
+    remaining: 40000000n,
+    collateralUnits: 41000000n,
+  };
+  expect(matchUnits(lender, borrower)).toBe(40263014n);
+  expect(matchUnits({ ...lender, settlementFee: 1n }, borrower)).toBe(0n);
+  expect(matchUnits(lender, { ...borrower, settlementFee: 1n })).toBe(0n);
+  expect(matchUnits(lender, { ...borrower, ...at(799) })).toBe(0n);
+  expect(
+    matchUnits(lender, { ...borrower, ...at(800), collateralUnits: 20131507n }),
+  ).toBe(20131507n);
+  expect(
+    matchUnits(
+      { ...lender, estimatedUnits: 60394521n },
+      { ...borrower, remaining: 100000000n, collateralUnits: 110000000n },
+    ),
+  ).toBe(60394521n);
 });

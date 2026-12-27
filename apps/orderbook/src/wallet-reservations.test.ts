@@ -49,6 +49,7 @@ async function setup() {
   const directory = await mkdtemp(join(tmpdir(), "blue-reservations-"));
   directories.push(directory);
   const deployment: Deployment = {
+    supportsExactApr: true,
     network: "ethereum",
     chainId: 31337,
     product: addr(8),
@@ -129,6 +130,16 @@ async function setup() {
   const client = {
     readContract,
     getBlock: async () => ({ number: state.block, timestamp: state.now }),
+    simulateContract: async (call: {
+      functionName: string;
+      blockNumber: bigint;
+    }) => {
+      expect(call).toMatchObject({
+        functionName: "marketTerms",
+        blockNumber: state.block,
+      });
+      return { result: { tickSpacing: 4 } };
+    },
   } as unknown as PublicClient;
   const book = new Book(
     client,
@@ -487,6 +498,7 @@ test("expired quotes disappear from active book listings before the periodic arc
   const { book, signed, put, state } = await setup();
   await put(book, signed({ expiry: state.now - 1n }));
   expect(await book.list(2592000, book.deployment.policyHash)).toMatchObject({
+    tickSpacing: 4,
     asks: [],
     bids: [],
   });

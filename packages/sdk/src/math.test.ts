@@ -61,4 +61,12 @@ describe("deployment math", () => {
     expect(tickPrice(tick)).toBeGreaterThanOrEqual(exact);
     expect(tickPrice(tick - 4)).toBeLessThan(exact);
   });
+
+  test("chooses the nearest 30-day grid rate that respects the maker limit", () => {
+    const tenor = 30 * 86400;
+    expect(proposedTick((7n * WAD) / 100n, tenor, 4, "up")).toBe(4404);
+    expect(proposedTick((3n * WAD) / 100n, tenor, 4, "down")).toBe(4580);
+    expect(tickPrice(proposedTick(0n, tenor, 4, "up"))).toBe(WAD);
+    expect(() => proposedTick(WAD * 1_000_000_000n, tenor, 4, "up")).toThrow();
+  });
 });

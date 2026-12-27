@@ -6,6 +6,7 @@ type Product {
   lastFillTimestamp: BigInt!
   lastBlockNumber: BigInt!
   fills: [Fill!]! @derivedFrom(field: "product")
+  exactAprFills: [ExactAprFill!]! @derivedFrom(field: "product")
   quotes: [QuoteActivity!]! @derivedFrom(field: "product")
   markets: [MaturityMarket!]! @derivedFrom(field: "product")
 }
@@ -47,6 +48,7 @@ type MaturityMarket {
   firstFillTimestamp: BigInt!
   lastFillTimestamp: BigInt!
   fills: [Fill!]! @derivedFrom(field: "market")
+  exactAprFills: [ExactAprFill!]! @derivedFrom(field: "market")
   wallets: [WalletMarket!]! @derivedFrom(field: "market")
 }
 
@@ -95,6 +97,26 @@ type Fill {
   lendApy: Float
   "Compounded annualized rate from units / sellerAssets over the signed tenor, in percent."
   borrowApy: Float
+  blockNumber: BigInt! @index
+  blockHash: String!
+  transactionHash: String! @index
+  logIndex: Int!
+}
+
+"Programmatic full fill. This event has no order-book group or trading market ID."
+type ExactAprFill {
+  id: ID!
+  product: Product!
+  market: MaturityMarket!
+  digest: String! @index
+  marketId: String! @index
+  lender: String! @index
+  borrower: String! @index
+  principal: BigInt!
+  maturityAmount: BigInt!
+  tenor: BigInt!
+  maturity: BigInt!
+  executionTimestamp: BigInt! @index
   blockNumber: BigInt! @index
   blockHash: String!
   transactionHash: String! @index

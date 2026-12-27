@@ -9,7 +9,8 @@ The icon is unchanged. The SVG includes an added accessibility title.
 
 The app embeds the official `powered-by-morpho` web component from
 https://brand.morpho.org/snippet.v2.js with the integrity hash and cross-origin
-attribute specified in the guidelines. Its theme follows the app theme.
+attribute specified in the guidelines. Its theme follows the app theme, and the
+tooltip uses the app's caption typography.
 
 The app retains its original color palette and Inter typography. Only the
 official Midnight icon, Morpho favicon, and Powered by Morpho badge are used.

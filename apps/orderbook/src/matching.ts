@@ -31,7 +31,8 @@ export function createMatcher(relay: Relay) {
           (row) => !skipped.has(row.id),
         );
         candidates.sort((a, b) => {
-          if (a.tick !== b.tick) return buy ? a.tick - b.tick : b.tick - a.tick;
+          if (a.unitPrice !== b.unitPrice)
+            return (a.unitPrice < b.unitPrice ? -1 : 1) * (buy ? 1 : -1);
           if (a.publishedBlock !== b.publishedBlock)
             return a.publishedBlock < b.publishedBlock ? -1 : 1;
           if (a.receivedAt !== b.receivedAt)

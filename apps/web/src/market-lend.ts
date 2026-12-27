@@ -1,4 +1,10 @@
-import { prices, settle, unitsForCap } from "../../../packages/sdk/src/math.ts";
+import { APR_FLAG } from "../../../packages/sdk/src/quote.ts";
+import {
+  aprUnits,
+  prices,
+  settle,
+  unitsForCap,
+} from "../../../packages/sdk/src/math.ts";
 
 /** Convert a total payment budget into native debt units without overspending. */
 export function marketLendEstimate(
@@ -7,9 +13,10 @@ export function marketLendEstimate(
   tick: number,
   fee: bigint,
   available: bigint,
+  tenor?: number,
 ) {
   const limit = maxUnits > 0n ? maxUnits : 0n;
-  const fullPayment = settle(false, tick, fee, limit).buyerAssets;
+  const fullPayment = settle(false, tick, fee, limit, tenor).buyerAssets;
   const funding = available > 0n ? available : 0n;
   const capacity = fullPayment < funding ? fullPayment : funding;
   const spend = budget <= 0n ? 0n : budget < capacity ? budget : capacity;
@@ -17,9 +24,11 @@ export function marketLendEstimate(
   const affordable =
     spend >= fullPayment
       ? limit
-      : unitsForCap(spend, prices(false, tick, fee).buyer, true);
+      : tick >= APR_FLAG && tenor
+        ? aprUnits(spend, tick, tenor)
+        : unitsForCap(spend, prices(false, tick, fee).buyer, true);
   const units = affordable < limit ? affordable : limit;
-  const settlement = settle(false, tick, fee, units);
+  const settlement = settle(false, tick, fee, units, tenor);
   return {
     capacity,
     fullPayment,

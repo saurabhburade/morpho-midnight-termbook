@@ -81,7 +81,7 @@ try {
           "--match-contract",
           network === "base"
             ? "^BaseForkTest$"
-            : "^(CollateralLockForkTest|ForkGasTest|MatchingForkTest|LifecycleForkInvariantTest|MaturityForkTest|SequenceForkInvariantTest|SettlementForkTest|RevolvingForkTest)$",
+            : "^(CollateralLockForkTest|ExactAprProductForkTest|ForkGasTest|LimitAprForkTest|MatchingForkTest|LifecycleForkInvariantTest|MaturityForkTest|SequenceForkInvariantTest|SettlementForkTest|RevolvingForkTest)$",
         ],
         env,
       );

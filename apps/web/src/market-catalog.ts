@@ -31,7 +31,7 @@ type ListedPair = {
 type BlueAsset = DisplayMarket["loan"] & { price?: { usd: number | null } };
 export type BlueMarket = Omit<DisplayMarket, "loan" | "collateral" | "id"> & {
   id: string;
-  productBook?: boolean;
+  productBook?: Deployment;
   loanToken: string;
   collateralToken: string;
   lltv: string;
@@ -84,7 +84,7 @@ export function compatibleBook(pair: BlueMarket, d: Deployment) {
 export function withProductBooks(rows: BlueMarket[], profiles: Deployment[]) {
   return rows.map((pair) => ({
     ...pair,
-    productBook: profiles.some((d) => compatibleBook(pair, d)),
+    productBook: profiles.find((d) => compatibleBook(pair, d)),
   }));
 }
 
@@ -132,16 +132,12 @@ export function pairKey(
 
 export function pickerMarkets(
   blue: BlueMarket[],
-  midnight:
-    | ReadonlyMap<string, Pick<MidnightTerm, "market_id" | "maturity">>
-    | undefined,
-  midnightOnly: boolean,
+  midnight?: ReadonlyMap<string, Pick<MidnightTerm, "market_id" | "maturity">>,
 ) {
-  return blue.flatMap((pair) => {
-    if (pair.productBook) return [{ pair, market: undefined }];
-    const market = midnight?.get(pairKey(pair));
-    return midnightOnly && !market ? [] : [{ pair, market }];
-  });
+  return blue.map((pair) => ({
+    pair,
+    market: pair.productBook ? undefined : midnight?.get(pairKey(pair)),
+  }));
 }
 
 export type MarketBookLevel = {
@@ -255,10 +251,10 @@ export async function readLastFillPrice(marketId: string, signal: AbortSignal) {
 }
 
 export function marketPriceLabel(price: bigint | null | undefined) {
-  if (price == null) return "—";
+  if (price == null || price === 0n) return "0.00";
   // Keep enough precision to distinguish nearby ticks at low prices.
   const formatted = Number(formatUnits(price, 18));
-  return formatted === 0 || Math.abs(formatted) >= 0.001
+  return Math.abs(formatted) >= 0.001
     ? priceFormat.format(formatted)
     : formatted.toExponential(3);
 }

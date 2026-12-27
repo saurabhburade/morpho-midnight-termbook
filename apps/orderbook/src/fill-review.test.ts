@@ -96,6 +96,67 @@ function setup(buy = false) {
   return { book, entries, invalid, state, snapshot };
 }
 
+test("an untouched bid needs no historical log scan", async () => {
+  const { book } = setup(true);
+  const scan = vi.spyOn(book, "fills").mockResolvedValue([]);
+  expect((await book.get(id(2)))?.fills).toEqual([]);
+  expect(scan).not.toHaveBeenCalled();
+});
+
+test("bid history includes both window endpoints and stops at the snapshot even after cancellation", async () => {
+  const { book, entries, state, snapshot } = setup(true);
+  const bid = entries[0];
+  const previous = await book.state(bid.id, bid.signed, snapshot);
+  state.mockResolvedValue({
+    ...previous,
+    consumed: 2n ** 128n - 1n,
+    status: "cancelled",
+  });
+  const { start, expiry, tenor } = bid.signed.quote;
+  const origin = start - 800000n;
+  const logs = [start, expiry].map((time, logIndex) => ({
+    blockNumber: time - origin,
+    transactionHash: id(33),
+    logIndex,
+    args: {
+      digest: bid.id,
+      tradingMarketId: book.deployment.tradingMarketId,
+      policyHash: book.deployment.policyHash,
+      maturity: time + BigInt(tenor),
+      tenor,
+    },
+  }));
+  const getLogs = vi.fn(
+    async ({ fromBlock, toBlock }: { fromBlock: bigint; toBlock: bigint }) =>
+      logs.filter(
+        ({ blockNumber }) => blockNumber >= fromBlock && blockNumber <= toBlock,
+      ),
+  );
+  Object.assign(book.client, {
+    getBlock: async ({ blockNumber }: { blockNumber: bigint }) => ({
+      timestamp: origin + blockNumber,
+    }),
+    getLogs,
+  });
+  vi.mocked(book.snapshot).mockResolvedValue({
+    ...snapshot,
+    blockNumber: 950000n,
+    timestamp: origin + 950000n,
+  });
+  const result = await book.get(bid.id);
+  expect(result?.fills.map((fill) => fill.executionTimestamp)).toEqual([
+    start,
+    expiry,
+  ]);
+  expect(getLogs.mock.calls.length).toBeLessThanOrEqual(3);
+  expect(
+    getLogs.mock.calls.every(
+      ([{ fromBlock, toBlock }]) =>
+        fromBlock >= 0n && toBlock <= 950000n && toBlock - fromBlock < 2000n,
+    ),
+  ).toBe(true);
+});
+
 test("confirmation marks an unfunded ask unfillable, skips it and stops at the next available ask", async () => {
   const { book, state, snapshot } = setup();
   const result = await book.reviewFill(id(1), taker, 1000n, 1000n);

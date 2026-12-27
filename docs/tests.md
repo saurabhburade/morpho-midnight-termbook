@@ -15,6 +15,10 @@ The secret-free checks exercise signature validation, quote and market identity,
 | Health liquidation               | `testHealthLiquidationNoDustExemptionBeforeAndExactlyAtMaturityAndPaymentRollback` uses the pinned market's recovery close factor threshold, asserts the dust exception before and at maturity, and checks rollback when liquidator funding fails. `testRecoveryCloseFactorAndOverdueNoRcfOnLargeMildlyUnhealthyLoan` rejects over-liquidation and checks authorized size in health mode. `testUnmodifiedOracleHealthyAtBoundaryAndOverdueIncentiveRamp` verifies rejection for a healthy borrower with unmodified oracles.                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | Post-maturity liquidation        | `testUnmodifiedOracleHealthyAtBoundaryAndOverdueIncentiveRamp` checks `maturity - 1`, `maturity`, and the ramp at `+1s`, `+30m`, `+60m` and `+61m`, including partial and full repayment through liquidation, exhausted debt, collateral and liquidator balances. `testRecoveryCloseFactorAndOverdueNoRcfOnLargeMildlyUnhealthyLoan` checks the difference in sizing between the modes for an unhealthy overdue position. The race and insolvency tests check transaction ordering, native loss accounting and market isolation.                                                                                                                                                                                                                                                                                                                                                                                                              |
 
+### Exact APR
+
+`pnpm test:fork:base` exercises APR wallet fills across the three tenors, cbBTC escrow refunds with per-fill rounding, rollback and retry after a failed second leg, a partial Blue-funded match followed by a manual fill at a different maturity, non-crossing quotes, invalid debt rounding, full-fill preview and cancellation, grid changes and rejection of either live fee. The existing native-tick cases run on the same candidate contract. `pnpm test:fork` includes both APR suites on Ethereum state using local signing chain ID 31337. The offline quote tests also verify that Ethereum mainnet rejects both APR paths.
+
 ### Fuzz and invariant suites
 
 - `testFuzz_CompleteQuotesValidateAndBindEveryField` generates wallet bids, Blue bids and borrow asks with randomized makers, terms and funding parameters. It validates each signed quote, then independently mutates each of the 14 signed fields and checks rejection under the original signature. `testFuzz_RejectsInvalidQuotesEvenWithFreshSignatures` signs randomized invalid requests and verifies each expected validation error.
@@ -61,6 +65,18 @@ The extended run passed 2,048 inputs per unit fuzz test and 128 sequences of 64 
 
 ## Verification commands
 
+Run `pnpm exec playwright install chromium --only-shell` once, then run
+`pnpm test:web:browser` to check the transaction progress panel in Chromium.
+The test replays Midnight authorization, USDC approval, and fill confirmation
+with fixture hashes. It checks that completed rows stay in order, status labels
+fade in, and the semibold USDC hash link gains an underline on hover. The test
+runs without a wallet or RPC.
+
+The Base limit ticket tests check both sides of the book. They verify the displayed rate and the reviewed quote code on the original tick-based product and on APR-enabled deployments.
+
+The browser suite also checks that the Blue cancellation notice grows and
+shrinks smoothly at desktop and mobile widths as its funding instructions change.
+
 | Command                                   | Scope                                                                                                    |
 | ----------------------------------------- | -------------------------------------------------------------------------------------------------------- |
 | `pnpm build`                              | Compile with the pinned settings, check generated ABI drift and build TypeScript.                        |
@@ -70,6 +86,7 @@ The extended run passed 2,048 inputs per unit fuzz test and 128 sequences of 64 
 | `pnpm test` and `pnpm coverage`           | Run secret-free Vitest and Foundry unit/fuzz suites and report Solidity coverage.                        |
 | `pnpm analyze`                            | Run the pinned Slither analyzer against the product sources.                                             |
 | `pnpm test:fork`                          | Verify the archive endpoint, run all pinned Ethereum fork suites, including the invariant and gas cases. |
+| `pnpm test:fork:base`                     | Verify the Base pin and run native and exact APR settlement against the forked core.                     |
 | `pnpm gas` and `pnpm gas:check`           | Measure and check secret-free signature benchmark snapshots.                                             |
 | `pnpm gas:fork` and `pnpm gas:fork:check` | Measure and check Ethereum fork benchmark snapshots and print the Forge gas report.                      |
 | `pnpm demo:fork`                          | Run the local replay and produce `artifacts/demo/replay.json`.                                           |
@@ -77,6 +94,10 @@ The extended run passed 2,048 inputs per unit fuzz test and 128 sequences of 64 
 With `ETHEREUM_ARCHIVE_RPC_URL` absent, `env ETHEREUM_ARCHIVE_RPC_URL= pnpm test:fork` returned exit code 1 with `ETHEREUM_ARCHIVE_RPC_URL is required. Provide an Ethereum archive RPC serving pinned block 26598293.` A loopback fixture RPC independently varied the chain ID and block hash. Both probes reached the pin comparison and were rejected. `pnpm check:fixture` verified the native identity and 26 source and ABI hashes. [Gas report](gas.md)
 
 ## Verification results
+
+The exact APR candidate passed `pnpm check`, 11 Base fork tests, 65 Ethereum fork tests and four Base limit-ticket browser tests. The fork suites used fresh local deployments. The historical results below predate this candidate.
+
+### Earlier verification baseline
 
 | Command                                | Observed result                                                                                                                                                                                                   |
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

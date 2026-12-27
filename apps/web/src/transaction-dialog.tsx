@@ -181,6 +181,12 @@ export function TransactionStatus({
   );
 }
 
+export type TransactionHero = {
+  label: string;
+  amount: string;
+  symbol: string;
+};
+
 export type TransactionSummaryItem = {
   label: string;
   value: ReactNode;
@@ -235,6 +241,7 @@ export function TransactionDialog({
   summary,
   hero,
   warning,
+  warningDetail,
   onClose,
   onCloseComplete,
   onConfirm,
@@ -255,8 +262,9 @@ export function TransactionDialog({
   chainId: number;
   busy: boolean;
   summary: TransactionSummaryItem[];
-  hero?: { label: string; amount: string; symbol: string };
+  hero?: TransactionHero;
   warning?: string;
+  warningDetail?: string;
   onClose: () => void;
   onCloseComplete?: () => void;
   onConfirm: () => void;
@@ -279,6 +287,20 @@ export function TransactionDialog({
   const review = phase === "review";
   const retry = phase === "failed" || phase === "rejected";
   const done = phase === "success" || phase === "unknown";
+  // The dialog follows the notice while its funding details resize.
+  const noticeResizes = review && !!warning && !!warningDetail;
+  const reviewNotice =
+    review && warning ? (
+      <InlineNotice>
+        {warning}
+        {warningDetail ? (
+          <>
+            {" "}
+            <MorphingText text={warningDetail} animateHeight />
+          </>
+        ) : null}
+      </InlineNotice>
+    ) : null;
   const summaryContent = (
     <motion.div
       layout={summaryPanel ? undefined : "position"}
@@ -298,7 +320,7 @@ export function TransactionDialog({
       {children}
       {summaryPanel ? (
         <>
-          {review && warning ? <InlineNotice>{warning}</InlineNotice> : null}
+          {reviewNotice}
           {retry ? (
             <p className="review-retry-hint">
               Review the details before submitting again.
@@ -307,7 +329,7 @@ export function TransactionDialog({
         </>
       ) : (
         <AnimatePresence initial={false} mode="wait">
-          {review && warning ? (
+          {reviewNotice ? (
             <motion.div
               key="warning"
               initial={{ height: 0, opacity: 0 }}
@@ -315,7 +337,7 @@ export function TransactionDialog({
               exit={{ height: 0, opacity: 0 }}
               transition={transition}
             >
-              <InlineNotice>{warning}</InlineNotice>
+              {reviewNotice}
             </motion.div>
           ) : null}
           {retry ? (
@@ -339,6 +361,7 @@ export function TransactionDialog({
       open={open}
       title={title}
       className={className}
+      animateBodyHeight={!noticeResizes}
       description="Verify the details before submitting this action."
       busy={busy}
       done={done}
@@ -363,7 +386,7 @@ export function TransactionDialog({
           <span>{hero.label}</span>
           <div className="review-amount">
             <Token symbol={hero.symbol} size="lg" />
-            <strong>
+            <strong className="tabular-nums">
               <MorphingText text={`${hero.amount} ${hero.symbol}`} />
             </strong>
           </div>

@@ -62,7 +62,7 @@ export function TooltipSurface({
         // 13px is half a one-line tooltip's height (16px line, 8px padding,
         // 2px border): one line reads as a pill, and taller content such as a
         // chart readout gets rounded corners instead of round ends.
-        "block whitespace-nowrap rounded-[13px] border border-border bg-background px-3 py-1 text-xs font-medium text-foreground shadow-[0_8px_24px_-8px_rgb(0_0_0/0.16)]",
+        "block whitespace-nowrap rounded-[13px] border border-border bg-background px-3 py-1 text-label font-medium text-foreground shadow-[0_8px_24px_-8px_rgb(0_0_0/0.16)]",
         className,
       )}
       {...props}

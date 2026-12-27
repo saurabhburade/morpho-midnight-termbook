@@ -10,10 +10,11 @@ import {IdLib} from "midnight/libraries/IdLib.sol";
 import {TickLib, MAX_TICK} from "midnight/libraries/TickLib.sol";
 import {CALLBACK_SUCCESS, WAD} from "midnight/libraries/ConstantsLib.sol";
 import {BlueMarketParams, IBlue, IBlueBuyCallback, IBlueBuyCallbackFactory} from "./interfaces/IBlueFunding.sol";
+import {ExactAprSettlement, TermProductTransient} from "./ExactAprSettlement.sol";
 
 /// @notice Fills signed fixed-rate lend bids and borrow asks on Midnight.
 /// @dev Maturity is the fill timestamp plus the signed tenor.
-contract TermProduct is IRatifier, EIP712 {
+contract TermProduct is IRatifier, EIP712, TermProductTransient {
     using SafeERC20 for IERC20;
 
     /// @dev Times are in seconds. The inclusive window controls when a quote can fill.
@@ -115,6 +116,11 @@ contract TermProduct is IRatifier, EIP712 {
     bytes32 public constant QUOTE_TYPEHASH = keccak256(
         "Quote(bytes32 tradingMarketId,address maker,bool buy,uint32 tenor,uint64 start,uint64 expiry,uint16 tick,uint128 maxAssets,uint32 continuousFeeCap,address allowedTaker,bytes32 policyHash,bytes32 salt,uint128 collateralPerUnitWad,uint128 maxCollateral,bytes32 blueMarketId,bool revolving,bool lockCollateral)"
     );
+    bytes32 private constant APR_TYPEHASH = keccak256(
+        "Quote(bytes32 tradingMarketId,address maker,bool buy,uint32 tenor,uint64 start,uint64 expiry,uint16 aprBps,uint128 maxAssets,uint32 continuousFeeCap,address allowedTaker,bytes32 policyHash,bytes32 salt,uint128 collateralPerUnitWad,uint128 maxCollateral,bytes32 blueMarketId,bool revolving,bool lockCollateral)"
+    );
+    // Reserved high bit in the existing wire tuple, outside the native grid.
+    uint16 private constant APR_FLAG = 0x8000;
     bytes32 public constant POLICY_HASH = keccak256("Blue.singleCollateral.cursor=300000000000000000.rcf=0.gates=0.v1");
     bytes32 public constant GROUP_NAMESPACE = keccak256("TermProduct.MidnightGroup.v1");
     uint128 public constant CANCELLATION = type(uint128).max;
@@ -141,10 +147,6 @@ contract TermProduct is IRatifier, EIP712 {
     mapping(bytes32 digest => uint128 assets) public restoredPrincipal;
 
     event PrincipalRestored(bytes32 indexed digest, bytes32 indexed marketId, uint128 units, uint128 principal);
-
-    bytes32 private transient activeDigest;
-    address private transient activeTaker;
-    bool private transient fillInProgress;
 
     modifier nonReentrant() {
         require(!fillInProgress, ReentrancyGuardReentrantCall());
@@ -173,6 +175,37 @@ contract TermProduct is IRatifier, EIP712 {
         }
     }
 
+    /// @notice APR quotes are enabled on Base and the two local signing chains.
+    function supportsExactApr() public view returns (bool) {
+        return block.chainid == 8453 || block.chainid == 31337 || block.chainid == 31338;
+    }
+
+    /// @dev Dispatch only the Exact APR entry points to the immutable resolver.
+    fallback() external {
+        if (!supportsExactApr()) revert();
+        uint32 digestSelector = uint32(ExactAprSettlement.exactQuoteDigest.selector);
+        uint32 closedSelector = uint32(ExactAprSettlement.exactQuoteClosed.selector);
+        uint32 previewSelector = uint32(ExactAprSettlement.previewExactQuote.selector);
+        uint32 fillSelector = uint32(ExactAprSettlement.fillExactQuote.selector);
+        uint32 cancelSelector = uint32(ExactAprSettlement.cancelExactQuote.selector);
+        address target = address(resolver);
+        assembly ("memory-safe") {
+            let selector := shr(224, calldataload(0))
+            let exactCall :=
+                or(
+                    or(eq(selector, digestSelector), eq(selector, closedSelector)),
+                    or(eq(selector, previewSelector), or(eq(selector, fillSelector), eq(selector, cancelSelector)))
+                )
+            if iszero(exactCall) { revert(0, 0) }
+            let pointer := mload(0x40)
+            calldatacopy(pointer, 0, calldatasize())
+            let ok := delegatecall(gas(), target, pointer, calldatasize(), 0, 0)
+            returndatacopy(pointer, 0, returndatasize())
+            if iszero(ok) { revert(pointer, returndatasize()) }
+            return(pointer, returndatasize())
+        }
+    }
+
     /// @notice Lists configured tenors in seconds.
     function tenors() external view returns (uint32[] memory) {
         return enabledTenors;
@@ -191,6 +224,12 @@ contract TermProduct is IRatifier, EIP712 {
     }
 
     function quoteDigest(Quote memory quote) public view returns (bytes32) {
+        if (quote.tick >= APR_FLAG && supportsExactApr()) {
+            quote.tick -= APR_FLAG;
+            bytes32 hash = keccak256(abi.encode(APR_TYPEHASH, quote));
+            quote.tick += APR_FLAG;
+            return _hashTypedDataV4(hash);
+        }
         return _hashTypedDataV4(keccak256(abi.encode(QUOTE_TYPEHASH, quote)));
     }
 
@@ -210,7 +249,11 @@ contract TermProduct is IRatifier, EIP712 {
         resolver.resolve(quote.tradingMarketId);
         require(isTenorAllowed[quote.tenor], InvalidTenor());
         require(quote.start <= quote.expiry && quote.expiry != 0, InvalidWindow());
-        require(quote.tick <= MAX_TICK && TickLib.tickToPrice(quote.tick) != 0, InvalidTick());
+        require(
+            (quote.tick >= APR_FLAG && supportsExactApr())
+                || (quote.tick <= MAX_TICK && TickLib.tickToPrice(quote.tick) != 0),
+            InvalidTick()
+        );
         require(
             quote.blueMarketId == bytes32(0) || (quote.buy && address(blueFactory) != address(0)), InvalidBlueFunding()
         );
@@ -405,12 +448,10 @@ contract TermProduct is IRatifier, EIP712 {
         Market memory market = marketAt(bid.tradingMarketId, bid.tenor, block.timestamp);
         id = core.touchMarket(market);
         uint256 fee = core.settlementFee(id, bid.tenor);
-        require(TickLib.tickToPrice(bid.tick) >= TickLib.tickToPrice(ask.tick) + fee, PriceBound());
-        require(ask.tick % core.tickSpacing(id) == 0, InvalidTick());
         require(core.continuousFee(id) <= ask.continuousFeeCap, ContinuousFeeAboveCap());
-        Settlement memory amounts = _settlement(bid, units, fee);
-        // Do not allow a relayer to add debt units that buy no extra proceeds.
-        require(uint256(units - 1) * (TickLib.tickToPrice(bid.tick) - fee) / WAD < amounts.sellerAssets, PriceBound());
+        Settlement memory amounts = resolver.price(
+            bid.tick, bid.tenor, true, units, fee, core.tickSpacing(id), core.continuousFee(id), true, ask.tick
+        );
         // Use the same group as manual fills and cancellations. Midnight consumes
         // the lender's group in take(), and the borrower authorizes this product.
         bytes32 group = quoteGroup(askDigest);
@@ -441,14 +482,24 @@ contract TermProduct is IRatifier, EIP712 {
         id = core.touchMarket(offer.market);
 
         uint8 spacing = core.tickSpacing(id);
-        require(spacing != 0 && quote.tick % spacing == 0, InvalidTick());
+
         require(core.continuousFee(id) <= quote.continuousFeeCap, ContinuousFeeAboveCap());
         require(
             core.isAuthorized(quote.maker, address(this)) && core.isAuthorized(taker, address(this)), UnauthorizedFill()
         );
         _checkPositions(offer, id, taker);
 
-        Settlement memory amounts = _settlement(quote, request.units, core.settlementFee(id, quote.tenor));
+        Settlement memory amounts = resolver.price(
+            quote.tick,
+            quote.tenor,
+            quote.buy,
+            request.units,
+            core.settlementFee(id, quote.tenor),
+            spacing,
+            core.continuousFee(id),
+            false,
+            0
+        );
         require(
             quote.buy ? amounts.sellerAssets >= request.assetLimit : amounts.buyerAssets <= request.assetLimit,
             PriceBound()
@@ -501,6 +552,10 @@ contract TermProduct is IRatifier, EIP712 {
         require(
             msg.sender == address(core) && activeTaker != address(0) && activeTaker == taker, UnauthorizedRatification()
         );
+        if (exactOffer != bytes32(0)) {
+            require(ratifierData.length == 0 && keccak256(abi.encode(offer)) == exactOffer, OfferMismatch());
+            return CALLBACK_SUCCESS;
+        }
         (Quote memory quote, bytes memory signature) = abi.decode(ratifierData, (Quote, bytes));
         bytes32 digest = validateQuote(quote, signature);
         require(activeDigest == digest, UnauthorizedRatification());
@@ -553,21 +608,6 @@ contract TermProduct is IRatifier, EIP712 {
         address buyer = offer.buy ? offer.maker : taker;
         address seller = offer.buy ? taker : offer.maker;
         require(core.debt(id, buyer) == 0 && core.credit(id, seller) == 0, OppositePosition());
-    }
-
-    function _settlement(Quote calldata quote, uint128 units, uint256 fee)
-        private
-        pure
-        returns (Settlement memory amounts)
-    {
-        uint256 price = TickLib.tickToPrice(quote.tick);
-        require(!quote.buy || price > fee, ZeroSettlement());
-        if (quote.buy) {
-            amounts = Settlement(uint256(units) * price / WAD, uint256(units) * (price - fee) / WAD);
-        } else {
-            amounts = Settlement(_ceilWad(uint256(units) * (price + fee)), _ceilWad(uint256(units) * price));
-        }
-        require(amounts.sellerAssets != 0 && amounts.buyerAssets != 0, ZeroSettlement());
     }
 
     function _prepareCollateral(
@@ -629,36 +669,12 @@ contract TermProduct is IRatifier, EIP712 {
         Settlement memory expected,
         address taker
     ) private returns (uint256 buyerAssets, uint256 sellerAssets) {
-        IERC20 token = IERC20(offer.market.loanToken);
-        address buyer = offer.buy ? offer.maker : taker;
-        address seller = offer.buy ? taker : offer.maker;
-        uint256 buyerBefore = token.balanceOf(buyer);
-        uint256 sellerBefore = token.balanceOf(seller);
-        uint256 coreBefore = token.balanceOf(address(core));
-        uint256 productBefore = token.balanceOf(address(this));
-
-        if (!offer.buy) {
-            _pull(token, buyer, expected.buyerAssets);
-            token.forceApprove(address(core), expected.buyerAssets);
+        (bool ok, bytes memory result) = address(resolver)
+            .delegatecall(abi.encodeCall(MarketResolver.execute, (offer, data, units, digest, expected, taker)));
+        if (!ok) {
+            assembly ("memory-safe") { revert(add(result, 32), mload(result)) }
         }
-        activeDigest = digest;
-        activeTaker = taker;
-        // The only callback ratifies through a view function. The fill lock protects all balance snapshots.
-        // slither-disable-next-line reentrancy-balance
-        (buyerAssets, sellerAssets) =
-            core.take(offer, data, units, taker, offer.buy ? seller : address(0), address(0), "");
-        delete activeTaker;
-        delete activeDigest;
-        if (!offer.buy) token.forceApprove(address(core), 0);
-
-        require(buyerAssets == expected.buyerAssets && sellerAssets == expected.sellerAssets, UnexpectedSettlement());
-        uint256 walletDebit = offer.callback == address(0) ? buyerAssets : 0;
-        require(
-            token.balanceOf(address(this)) == productBefore && token.balanceOf(buyer) + walletDebit == buyerBefore
-                && token.balanceOf(seller) == sellerBefore + sellerAssets
-                && token.balanceOf(address(core)) == coreBefore + (buyerAssets - sellerAssets),
-            TokenDelta()
-        );
+        return abi.decode(result, (uint256, uint256));
     }
 
     function _pull(IERC20 token, address payer, uint256 assets) private returns (uint256 beforeBalance) {
@@ -679,7 +695,7 @@ contract TermProduct is IRatifier, EIP712 {
 }
 
 /// Derive native terms from the canonical Blue tuple and one immutable policy.
-contract MarketResolver {
+contract MarketResolver is ExactAprSettlement {
     IMidnight private immutable core;
     IBlue private immutable blue;
 
@@ -723,5 +739,126 @@ contract MarketResolver {
             TermProduct.InvalidBlueFunding()
         );
         data = abi.encode(params);
+    }
+
+    using SafeERC20 for IERC20;
+    uint16 private constant APR_FLAG = 0x8000;
+    uint256 private constant YEAR_BPS = 365 days * 10000;
+
+    function price(
+        uint16 tick,
+        uint32 tenor,
+        bool buy,
+        uint128 units,
+        uint256 fee,
+        uint8 spacing,
+        uint32 continuousFee,
+        bool matching,
+        uint16 ask
+    ) external pure returns (TermProduct.Settlement memory amounts) {
+        require(spacing != 0, TermProduct.InvalidTick());
+        if (tick >= APR_FLAG || (matching && ask >= APR_FLAG)) {
+            require(fee == 0 && continuousFee == 0, UnsupportedExactAprPricing());
+        }
+        if (tick >= APR_FLAG) {
+            uint256 factor = YEAR_BPS + uint256(tick - APR_FLAG) * tenor;
+            uint256 principal = uint256(units) * YEAR_BPS / factor;
+            require(principal > 0 && (principal * factor + YEAR_BPS - 1) / YEAR_BPS == units, TermProduct.PriceBound());
+            amounts = TermProduct.Settlement(principal, principal);
+        } else {
+            require(tick % spacing == 0, TermProduct.InvalidTick());
+            uint256 p = TickLib.tickToPrice(tick);
+            require(!buy || p > fee, TermProduct.ZeroSettlement());
+            amounts = buy
+                ? TermProduct.Settlement(uint256(units) * p / WAD, uint256(units) * (p - fee) / WAD)
+                : TermProduct.Settlement(
+                    (uint256(units) * (p + fee) + WAD - 1) / WAD, (uint256(units) * p + WAD - 1) / WAD
+                );
+            require(amounts.sellerAssets != 0 && amounts.buyerAssets != 0, TermProduct.ZeroSettlement());
+            if (matching) {
+                require(uint256(units - 1) * (p - fee) / WAD < amounts.sellerAssets, TermProduct.PriceBound());
+            }
+        }
+        if (matching) {
+            if (ask < APR_FLAG) require(ask % spacing == 0, TermProduct.InvalidTick());
+            require(_price(tick, tenor) >= _price(ask, tenor) + fee, TermProduct.PriceBound());
+        }
+    }
+
+    function _price(uint16 code, uint32 tenor) private pure returns (uint256) {
+        return
+            code < APR_FLAG ? TickLib.tickToPrice(code) : WAD * YEAR_BPS / (YEAR_BPS + uint256(code - APR_FLAG) * tenor);
+    }
+
+    function _leg(Offer memory offer, Leg memory leg, address taker) private returns (uint256) {
+        offer.tick = leg.tick;
+        exactOffer = keccak256(abi.encode(offer));
+        (uint256 paid, uint256 received) =
+            core.take(offer, "", leg.units, taker, offer.buy ? taker : address(0), address(0), "");
+        delete exactOffer;
+        require(paid == leg.assets && received == paid, TermProduct.UnexpectedSettlement());
+        return paid;
+    }
+
+    function execute(
+        Offer memory offer,
+        bytes memory data,
+        uint128 units,
+        bytes32 digest,
+        TermProduct.Settlement memory expected,
+        address taker
+    ) external returns (uint256 buyerAssets, uint256 sellerAssets) {
+        require(fillInProgress, TermProduct.InvalidFill());
+        IERC20 token = IERC20(offer.market.loanToken);
+        address buyer = offer.buy ? offer.maker : taker;
+        address seller = offer.buy ? taker : offer.maker;
+        uint256 buyerBefore = token.balanceOf(buyer);
+        uint256 sellerBefore = token.balanceOf(seller);
+        uint256 coreBefore = token.balanceOf(address(core));
+        uint256 productBefore = token.balanceOf(address(this));
+
+        if (!offer.buy) {
+            _pull(token, buyer, expected.buyerAssets);
+            token.forceApprove(address(core), expected.buyerAssets);
+        }
+        activeDigest = digest;
+        activeTaker = taker;
+        if (offer.tick >= APR_FLAG) {
+            ExactAprPlan memory plan =
+                _split(expected.buyerAssets, units, core.tickSpacing(IdLib.toId(offer.market)), offer.buy);
+            buyerAssets = _leg(offer, plan.first, taker);
+            if (plan.second.units != 0) buyerAssets += _leg(offer, plan.second, taker);
+            sellerAssets = buyerAssets;
+        } else {
+            (buyerAssets, sellerAssets) =
+                core.take(offer, data, units, taker, offer.buy ? seller : address(0), address(0), "");
+        }
+        delete activeTaker;
+        delete activeDigest;
+        if (!offer.buy) token.forceApprove(address(core), 0);
+
+        require(
+            buyerAssets == expected.buyerAssets && sellerAssets == expected.sellerAssets,
+            TermProduct.UnexpectedSettlement()
+        );
+        uint256 walletDebit = offer.callback == address(0) ? buyerAssets : 0;
+        require(
+            token.balanceOf(address(this)) == productBefore && token.balanceOf(buyer) + walletDebit == buyerBefore
+                && token.balanceOf(seller) == sellerBefore + sellerAssets
+                && token.balanceOf(address(core)) == coreBefore + (buyerAssets - sellerAssets),
+            TermProduct.TokenDelta()
+        );
+    }
+
+    function _pull(IERC20 token, address payer, uint256 assets) private returns (uint256 beforeBalance) {
+        beforeBalance = token.balanceOf(address(this));
+        uint256 payerBefore = token.balanceOf(payer);
+        // A private caller binds payer to msg.sender or to the verified ask maker and signed collateral cap.
+        // slither-disable-next-line arbitrary-send-erc20
+        token.safeTransferFrom(payer, address(this), assets);
+        require(
+            token.balanceOf(address(this)) == beforeBalance + assets && token.balanceOf(payer) + assets == payerBefore,
+            TermProduct.TokenDelta()
+        );
     }
 }

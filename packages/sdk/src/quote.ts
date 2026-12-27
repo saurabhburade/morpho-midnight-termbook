@@ -18,6 +18,19 @@ export const POLICY_HASH = keccak256(
 export const DAY = 86_400n;
 export const WAD = 10n ** 18n;
 export const CANCELLATION = (1n << 128n) - 1n;
+// The deployed tick-only product predates supportsExactApr().
+export const BASE_TICK_PRODUCT = "0x818950783F5E8135Eab848a695518763c24e9625";
+
+export function usesExactApr(chainId: number, baseSupportsExactApr = false) {
+  return (
+    chainId === 31337 ||
+    chainId === 31338 ||
+    (chainId === 8453 && baseSupportsExactApr)
+  );
+}
+
+// TermProduct wire encoding. The wallet signs the untagged basis points.
+export const APR_FLAG = 0x8000;
 export const MAX_TICK = 6744;
 export const NO_BLUE_MARKET = `0x${"00".repeat(32)}` as Hex;
 export const quoteTypes = {
@@ -75,17 +88,28 @@ export function typedQuote(
   verifyingContract: Address,
   quote: Quote,
 ) {
-  return {
-    domain: {
-      name: "Morpho Midnight Term Product",
-      version: "4",
-      chainId,
-      verifyingContract,
-    },
-    types: quoteTypes,
-    primaryType: "Quote",
-    message: quote,
+  const domain = {
+    name: "Morpho Midnight Term Product",
+    version: "4",
+    chainId,
+    verifyingContract,
   } as const;
+  const { tick, ...fields } = quote;
+  const apr =
+    tick >= APR_FLAG &&
+    usesExactApr(
+      chainId,
+      verifyingContract.toLowerCase() !== BASE_TICK_PRODUCT.toLowerCase(),
+    );
+  const types: import("viem").TypedData = {
+    Quote: quoteTypes.Quote.map((field) =>
+      apr && field.name === "tick"
+        ? ({ name: "aprBps", type: "uint16" } as const)
+        : field,
+    ),
+  };
+  const message = apr ? { ...fields, aprBps: tick - APR_FLAG } : quote;
+  return { domain, types, primaryType: "Quote", message } as const;
 }
 
 export function digestQuote(

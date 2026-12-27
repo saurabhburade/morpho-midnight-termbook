@@ -2,12 +2,9 @@ import { expect, test } from "vitest";
 import { bookUrl } from "./book-url";
 import { matchesProductMarket } from "./market";
 
-test("hosted requests and catalog use the configured origin while development keeps its proxy", () => {
-  expect(bookUrl("/book", "")).toBe("/api/book");
-  expect(bookUrl("/morpho/graphql", "https://book.example/")).toBe(
-    "https://book.example/morpho/graphql",
-  );
-  expect(() => bookUrl("/book", "https://book.example/path")).toThrow();
+test("book and catalog requests use the same-origin API", () => {
+  expect(bookUrl("/book")).toBe("/api/book");
+  expect(bookUrl("/morpho/graphql")).toBe("/api/morpho/graphql");
 });
 test("live terminal requires the exact Base Blue market and both product tokens", () => {
   const d = {

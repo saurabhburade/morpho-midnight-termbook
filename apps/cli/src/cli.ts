@@ -14,6 +14,7 @@ import {
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import {
+  APR_FLAG,
   CANCELLATION,
   CORE,
   DAY,
@@ -38,7 +39,8 @@ import {
   proposedTick,
   readDeployment,
   readBlueMarket,
-  tickPrice,
+  limitPriceCode,
+  quotePrice,
   typedQuote,
   uint,
 } from "../../../packages/sdk/src/index.ts";
@@ -59,7 +61,7 @@ const usage = `pnpm cli <command> [options]
   Select --trading-market BLUE_ID within the configured chain. Use --deployment ID to disambiguate chains.
   deployments
   sign lend|borrow --tenor 90 --cap LOAN_TOKENS --expires-in SECONDS --tick TICK [--start UNIX] [--allowed-taker ADDRESS]
-      Use --apr PERCENT instead of --tick for a proposed grid price.
+      Use --apr PERCENT for exact APR on supported Base products or a proposed grid price elsewhere.
       Lend uses wallet funding by default. Add --revolving for reusable wallet bids. Use --blue-market ID --salt SALT for a funded Blue callback.
       Borrow requires --collateral-per-unit-wad INTEGER and --max-collateral RAW_UNITS. Use --publish to post the signature.
   blue-supply --blue-market ID --amount RAW_ASSETS [--salt SALT]
@@ -367,11 +369,27 @@ export async function main(argv: string[]) {
     );
     const tick = values.tick
       ? Number(uint(values.tick, 16))
-      : proposedTick(
-          rawDecimal(values.apr ?? "", 16),
-          marketTenor,
-          marketTerms.tickSpacing,
-        );
+      : deployment.network === "base" && deployment.supportsExactApr
+        ? limitPriceCode(
+            chainId,
+            rawDecimal(values.apr ?? "", 16),
+            marketTenor,
+            marketTerms.tickSpacing,
+            side === "lend",
+            deployment.supportsExactApr,
+          )
+        : proposedTick(
+            rawDecimal(values.apr ?? "", 16),
+            marketTenor,
+            marketTerms.tickSpacing,
+          );
+    if (values.tick && tick >= APR_FLAG)
+      throw new Error("Use --apr to sign an APR quote");
+    if (
+      tick >= APR_FLAG &&
+      (marketTerms.settlementFee || marketTerms.continuousFee)
+    )
+      throw new Error("APR settlement requires a zero-fee market.");
     const quote: Quote = {
       maker: account.address,
       buy: side === "lend",
@@ -440,8 +458,11 @@ export async function main(argv: string[]) {
       chainId,
       product: product.address,
       ...signed,
-      unitPrice: tickPrice(tick),
-      indicatedAprWad: indicatedApr(tickPrice(tick), marketTenor),
+      unitPrice: quotePrice(tick, marketTenor),
+      indicatedAprWad:
+        tick >= APR_FLAG
+          ? BigInt(tick - APR_FLAG) * 10n ** 14n
+          : indicatedApr(quotePrice(tick, marketTenor), marketTenor),
       fundingCallback,
       fundingAssets,
       budget:

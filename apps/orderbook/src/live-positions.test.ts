@@ -18,8 +18,10 @@ test("wallet discovery pages all Base markets including collateral-only balances
     market_id: zeroHash,
     maturity: 30,
     created_at: 10,
+    effective_apr: 0.052603,
+    cost_basis: "25000000000000000001",
     loan_token: zeroAddress,
-    credit: "0",
+    credit: "32",
     debt: "0",
     collaterals: [{ token: zeroAddress, amount: "10000000000000000001" }],
   };
@@ -28,13 +30,26 @@ test("wallet discovery pages all Base markets including collateral-only balances
     .mockResolvedValueOnce(Response.json({ data: [row], cursor: "next +" }))
     .mockResolvedValueOnce(
       Response.json({
-        data: [{ ...row, created_at: 20, market_id: "0x" + "11".repeat(32) }],
+        data: [
+          {
+            ...row,
+            credit: "0",
+            effective_apr: null,
+            cost_basis: null,
+            created_at: 20,
+            market_id: `0x${"11".repeat(32)}`,
+          },
+        ],
         cursor: null,
       }),
     );
   vi.stubGlobal("fetch", fetch);
   const result = await livePositions(8453, zeroAddress, book);
   expect(result.positions.map((p) => p.openedAt)).toEqual([20, 10]);
+  expect(result.positions[0].fixedApr).toBeNull();
+  expect(result.positions[0].principal).toBeNull();
+  expect(result.positions[1].fixedApr).toBeCloseTo(5.2603);
+  expect(result.positions[1].principal).toBe(25n);
   expect(result.positions[1].collateral[0].assets).toBe(10000000000000000001n);
   expect(
     Object.fromEntries(new URL(fetch.mock.calls[1][0]).searchParams),
@@ -55,7 +70,18 @@ test("REST failure scopes fallback to indexed product markets with live credit",
     .mockResolvedValueOnce(
       Response.json({
         data: {
-          WalletMarket: [{ marketId: zeroHash, firstFillTimestamp: "10" }],
+          WalletMarket: [
+            {
+              marketId: zeroHash,
+              firstFillTimestamp: "10",
+              maturity: "31536010",
+              fillCount: "1",
+              lentUnits: "32",
+              lentAssets: "25",
+              borrowedUnits: "0",
+              borrowedAssets: "0",
+            },
+          ],
         },
       }),
     );
@@ -65,7 +91,7 @@ test("REST failure scopes fallback to indexed product markets with live credit",
       ({
         toMarket: {
           loanToken: zeroAddress,
-          maturity: 200n,
+          maturity: 31536010n,
           collateralParams: [],
         },
         position: [0n, 0n, 0n, 0n, 0n],
@@ -82,8 +108,9 @@ test("REST failure scopes fallback to indexed product markets with live credit",
   expect(result).toMatchObject({
     scope: "product",
     source: "envio",
-    positions: [{ credit: 32n, openedAt: 10 }],
+    positions: [{ credit: 32n, principal: 25n, openedAt: 10 }],
   });
+  expect(result.positions[0].fixedApr).toBeCloseTo(28);
   expect(JSON.parse(fetch.mock.calls[1][1].body).variables).toMatchObject({
     chain: 8453,
     product: zeroAddress,

@@ -12,14 +12,20 @@ import {
 import { MorphingText } from "./morphing-text";
 import { cn } from "@/lib/utils";
 
-function ConfirmationBody({ children }: { children: ReactNode }) {
+function ConfirmationBody({
+  children,
+  animateHeight,
+}: {
+  children: ReactNode;
+  animateHeight: boolean;
+}) {
   const reducedMotion = useReducedMotion();
   const contentRef = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState<number>();
 
   useLayoutEffect(() => {
     const content = contentRef.current;
-    if (!content) return;
+    if (!animateHeight || !content) return;
     // Layout height is unaffected by the popup's opening scale animation.
     // getBoundingClientRect would capture the scaled height and clip padding.
     const measure = () => setHeight(content.offsetHeight);
@@ -28,14 +34,19 @@ function ConfirmationBody({ children }: { children: ReactNode }) {
     const observer = new ResizeObserver(measure);
     observer.observe(content);
     return () => observer.disconnect();
-  }, []);
+  }, [animateHeight]);
 
   return (
     <motion.div
       className="modal-body"
       initial={false}
-      animate={{ height: reducedMotion ? "auto" : (height ?? "auto") }}
-      transition={{ duration: reducedMotion ? 0 : 0.25, ease: "easeOut" }}
+      animate={{
+        height: reducedMotion || !animateHeight ? "auto" : (height ?? "auto"),
+      }}
+      transition={{
+        duration: reducedMotion || !animateHeight ? 0 : 0.25,
+        ease: "easeOut",
+      }}
     >
       <div ref={contentRef} className="flow-root">
         {children}
@@ -91,6 +102,7 @@ export function ConfirmationDialog({
   children,
   status,
   className,
+  animateBodyHeight = true,
 }: {
   open: boolean;
   title: string;
@@ -107,6 +119,7 @@ export function ConfirmationDialog({
   children: ReactNode;
   status?: ReactNode;
   className?: string;
+  animateBodyHeight?: boolean;
 }) {
   return (
     <Dialog
@@ -125,7 +138,9 @@ export function ConfirmationDialog({
           closeLabel="Close review"
           closeDisabled={busy}
         />
-        <ConfirmationBody>{children}</ConfirmationBody>
+        <ConfirmationBody animateHeight={animateBodyHeight}>
+          {children}
+        </ConfirmationBody>
         <AnimatePresence initial={false}>
           {status ? (
             <ConfirmationStatus key="status">{status}</ConfirmationStatus>

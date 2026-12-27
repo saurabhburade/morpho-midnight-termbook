@@ -60,7 +60,7 @@ describe("position balance preview", () => {
     });
   });
 
-  it("preserves collateral for partial and full repayment including the last unit", () => {
+  it("releases collateral only on the full repayment action", () => {
     expect(projectedPosition(position, "repay-partial", 50_000_000n)).toEqual({
       collateral: position.collateral,
       debt: 51_577_014n,
@@ -69,7 +69,7 @@ describe("position balance preview", () => {
       projectedPosition(position, "repay-partial", position.debt - 1n).debt,
     ).toBe(1n);
     expect(projectedPosition(position, "repay", position.debt)).toEqual({
-      collateral: position.collateral,
+      collateral: 0n,
       debt: 0n,
     });
     expect(projectedPosition(position, "add-collateral", 0n)).toEqual(position);

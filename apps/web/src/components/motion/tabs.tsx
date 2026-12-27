@@ -580,7 +580,7 @@ export function TabsTrigger({
           if (!event.defaultPrevented) setValue(value);
         }}
         className={cn(
-          "relative isolate px-3 pb-2.5 pt-1 -mb-px text-sm font-medium transition-colors min-h-[44px] inline-flex items-center whitespace-nowrap shrink-0",
+          "relative isolate px-3 pb-2.5 pt-1 -mb-px text-label font-medium transition-colors min-h-[44px] inline-flex items-center whitespace-nowrap shrink-0",
           // Drawn inside the tab, so the scrolling tab list cannot clip it.
           "rounded-lg outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-muted-foreground",
           active ? "text-foreground" : "text-muted-foreground hover:text-foreground",
@@ -642,7 +642,7 @@ export function TabsTrigger({
           if (!event.defaultPrevented) setValue(value);
         }}
         className={cn(
-          "relative z-10 inline-flex items-center justify-center whitespace-nowrap bg-transparent px-3.5 py-1.5 text-sm font-medium outline-none",
+          "relative z-10 inline-flex items-center justify-center whitespace-nowrap bg-transparent px-3.5 py-1.5 text-label font-medium outline-none",
           // The selection pill shows which tab is chosen, not which has focus,
           // so keyboard focus gets its own mark, drawn inside the tab so the
           // scrolling tab list cannot clip it. A mid gray reads on the page

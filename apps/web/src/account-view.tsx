@@ -17,6 +17,7 @@ import { InlineNotice } from "@/components/inline-notice";
 import { Card, CardHeader } from "@/components/ui/card";
 import { RadioCards } from "@/components/radio-cards";
 import { ConfirmationDialog } from "@/components/confirmation-dialog";
+import { TokenAmount } from "@/components/detail-tooltip";
 import { MorphingText } from "@/components/morphing-text";
 import { Input } from "@/components/ui/input";
 import {
@@ -27,6 +28,8 @@ import {
   amount,
   rollingMaturity,
   display,
+  formatHealth,
+  formatTokenAmount,
   maturityDate,
   short,
   uid,
@@ -37,7 +40,8 @@ import {
   borrowHealthFactor,
   getHealthFactorColor,
 } from "./borrow-health";
-import { collateralDraft, quoteEstimate } from "./quote-estimate";
+import { collateralDraft, limitQuoteTerms } from "./quote-estimate";
+import { rateLabel } from "./book-depth";
 import { LendSourcePicker, useLendSource } from "./lend-source";
 import { MaturityDetails } from "./maturity-details";
 import { anvilEnabled } from "./wallet-config";
@@ -51,6 +55,8 @@ export type Holding = {
   side: "borrow" | "lend";
   maturity: number;
   openedAt?: number | null;
+  fixedApr?: number | null;
+  principal?: bigint | null;
   debt: bigint;
   credit: bigint;
   collateral: bigint;
@@ -129,6 +135,18 @@ export function QuoteDialog({
       form: createQuoteForm(initial, tenor),
     });
   }
+  const term = deployment.tenors.includes(draft.form.tenor)
+    ? draft.form.tenor
+    : tenor;
+  const terms = limitQuoteTerms(
+    draft.form,
+    term,
+    deployment.loanDecimals,
+    book,
+    deployment.chainId,
+    deployment.supportsExactApr,
+  );
+  const estimate = terms?.estimate ?? null;
   const form = draft.form.buy
     ? {
         ...draft.form,
@@ -138,8 +156,7 @@ export function QuoteDialog({
     : {
         ...draft.form,
         ...collateralDraft(
-          draft.form,
-          tenor,
+          estimate,
           deployment,
           book,
           draft.form.maxCollateral,
@@ -156,14 +173,7 @@ export function QuoteDialog({
     depositWalletToBlue: true,
     initialSource: form.funding,
     initialSalt: initial?.funding === "blue" ? initial.salt : undefined,
-    refreshKey: book?.snapshot.blockNumber,
   });
-  const estimate = quoteEstimate(
-    form.cap,
-    form.apr,
-    tenor,
-    deployment.loanDecimals,
-  );
   const health =
     form.buy || !estimate
       ? null
@@ -174,7 +184,6 @@ export function QuoteDialog({
         );
   const formRef = useRef<HTMLFormElement>(null);
 
-  const term = deployment.tenors.includes(form.tenor) ? form.tenor : tenor;
   const blue = form.buy && funding.source === "blue";
   const hasBlueMarket = /^0x[0-9a-f]{64}$/i.test(form.blueMarket);
   const minimum =
@@ -194,8 +203,7 @@ export function QuoteDialog({
           : null
       : null;
   const enabled =
-    amount(form.cap, deployment.loanDecimals) > 0n &&
-    /^\d+(\.\d{1,8})?$/.test(form.apr) &&
+    estimate !== null &&
     validQuoteExpiry(form.hours) &&
     minimum &&
     !collateralFundingWarning &&
@@ -208,10 +216,11 @@ export function QuoteDialog({
   const complete = state.phase === "success" || state.phase === "unknown";
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (enabled && !busy && !complete)
+    if (enabled && terms && !busy && !complete)
       onPublish({
         ...form,
         tenor: term,
+        reviewedTick: terms.tick,
         funding: blue ? "blue" : "wallet",
         lockCollateral: !form.buy && escrow,
         salt: blue ? (funding.salt ?? form.salt) : form.salt,
@@ -242,7 +251,7 @@ export function QuoteDialog({
             <Token symbol={deployment.loanSymbol} size="lg" />
             <strong>
               <MorphingText
-                text={`${form.cap || "0"} ${deployment.loanSymbol}`}
+                text={`${formatTokenAmount(form.cap || "0")} ${deployment.loanSymbol}`}
               />
             </strong>
           </div>
@@ -252,17 +261,37 @@ export function QuoteDialog({
             <div>
               <dt>{form.buy ? "Market" : "Collateral"}</dt>
               <dd>
-                {form.buy
-                  ? `${deployment.loanSymbol} / ${deployment.collateralSymbol}`
-                  : form.maxCollateral
-                    ? `${form.maxCollateral} ${deployment.collateralSymbol}`
-                    : "0.00"}
+                {form.buy ? (
+                  `${deployment.loanSymbol} / ${deployment.collateralSymbol}`
+                ) : form.maxCollateral ? (
+                  <TokenAmount
+                    exact={form.maxCollateral}
+                    symbol={deployment.collateralSymbol}
+                  />
+                ) : (
+                  "0.00"
+                )}
               </dd>
             </div>
             <div>
-              <dt>Target APR</dt>
+              <dt>{form.buy ? "Minimum APR" : "Maximum APR"}</dt>
               <dd>{Number(form.apr).toFixed(2)}%</dd>
             </div>
+            {form.buy && terms && state.phase === "review" ? (
+              <LendRateRow
+                deployment={deployment}
+                marketId={marketId ?? form.blueMarket}
+                payment={estimate?.principal ?? 0n}
+                total={estimate?.total ?? 0n}
+                tenor={term}
+                fixedApr={terms.apr}
+              />
+            ) : (
+              <div>
+                <dt>Fixed APR</dt>
+                <dd>{terms ? rateLabel(terms.apr) : "—"}</dd>
+              </div>
+            )}
             <div>
               <dt>Maturity</dt>
               <dd>{rollingMaturity(term)}</dd>
@@ -282,20 +311,10 @@ export function QuoteDialog({
                 <dt>Est. health factor</dt>
                 <dd>
                   <output className={getHealthFactorColor(health)}>
-                    {health?.toFixed(2) ?? "0.00"}
+                    {health === null ? "0.00" : formatHealth(health)}
                   </output>
                 </dd>
               </div>
-            )}
-            {form.buy && state.phase === "review" && (
-              <LendRateRow
-                deployment={deployment}
-                marketId={marketId ?? form.blueMarket}
-                payment={estimate?.principal ?? 0n}
-                total={estimate?.total ?? 0n}
-                tenor={term}
-                indicative
-              />
             )}
           </dl>
         </div>
@@ -343,7 +362,11 @@ export function QuoteDialog({
               Amount exceeds the selected source’s available funds.
             </InlineNotice>
           )}
-        {form.buy && !hasBlueMarket ? (
+        {!terms ? (
+          <InlineNotice>
+            Quote pricing unavailable. Refresh the Loan Book and review again.
+          </InlineNotice>
+        ) : form.buy && !hasBlueMarket ? (
           <InlineNotice>
             Select a market from the market picker before publishing.
           </InlineNotice>
@@ -364,7 +387,7 @@ export function QuoteDialog({
             {deployment.chainId === 8453
               ? "Your signature allows anyone to fill the quote on Base while valid. Midnight authorization persists after cancellation. "
               : null}
-            {anvilEnabled
+            {anvilEnabled && deployment.chainId !== 8453
               ? "Compatible orders can fill immediately. The remainder stays open until filled, cancelled or expired."
               : null}
           </InlineNotice>
@@ -437,11 +460,19 @@ export function PositionRow({
               : "Redeemable"}
         </span>
         <strong>
-          {position.side === "borrow"
-            ? `${formatUnits(position.collateral, deployment.collateralDecimals)} ${deployment.collateralSymbol}`
-            : showMarket
-              ? "0.00"
-              : `${display(position.redeemable, deployment.loanDecimals, true)} ${deployment.loanSymbol}`}
+          {position.side === "borrow" ? (
+            <TokenAmount
+              exact={formatUnits(
+                position.collateral,
+                deployment.collateralDecimals,
+              )}
+              symbol={deployment.collateralSymbol}
+            />
+          ) : showMarket ? (
+            "0.00"
+          ) : (
+            `${display(position.redeemable, deployment.loanDecimals, true)} ${deployment.loanSymbol}`
+          )}
         </strong>
         {showMarket && position.side === "borrow" && (
           <p>{usdLabel(collateralUsd ?? null)}</p>
@@ -458,7 +489,7 @@ export function PositionRow({
             {position.side === "borrow" &&
             health !== null &&
             health !== undefined
-              ? health.toFixed(2)
+              ? formatHealth(health)
               : "0.00"}
           </strong>
         </div>

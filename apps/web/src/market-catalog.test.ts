@@ -10,10 +10,18 @@ import {
   compatibleBook,
   readDisplayPrice,
   listCatalogPairs,
+  marketPriceLabel,
   pickerMarkets,
 } from "./market-catalog";
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("shows missing and zero market prices as 0.00 while preserving small prices", () => {
+  expect(marketPriceLabel(undefined)).toBe("0.00");
+  expect(marketPriceLabel(null)).toBe("0.00");
+  expect(marketPriceLabel(0n)).toBe("0.00");
+  expect(marketPriceLabel(1n)).toBe("1.000e-18");
+});
 
 it("groups listed maturities by their directional token pair across pages", async () => {
   const market = (
@@ -93,36 +101,27 @@ it("normalizes Blue URLs and distinguishes invalid links from the home page", ()
   expect(marketRoute("/")).toBeUndefined();
 });
 
-it("opens picker selections at their market ID route and notifies subscribers", () => {
+it("opens picker selections at their normalized market ID without duplicate history entries", () => {
   const id = `0x${"Ab".repeat(32)}`;
   const location = { pathname: "/" };
-  const listener = vi.fn();
-  const window = new EventTarget();
-  window.addEventListener("marketchange", () => {
-    listener(marketRoute(location.pathname));
-  });
   const pushState = vi.fn((_state, _title, path: string) => {
     location.pathname = path;
   });
   vi.stubGlobal("location", location);
   vi.stubGlobal("history", { pushState });
-  vi.stubGlobal("window", window);
 
   navigateMarket(id);
   expect(location.pathname).toBe(`/${id.toLowerCase()}`);
-  expect(listener).toHaveBeenLastCalledWith(id.toLowerCase());
   navigateMarket(id);
   expect(pushState).toHaveBeenCalledTimes(1);
   navigateMarket();
   expect(location.pathname).toBe("/");
-  expect(listener).toHaveBeenLastCalledWith(undefined);
 });
 
 it("keeps identical Blue IDs on distinct network routes and preserves the selected chain on return", () => {
   const id = "0x" + "1".repeat(64);
   const location = { pathname: "/", search: "" };
   vi.stubGlobal("location", location);
-  vi.stubGlobal("window", new EventTarget());
   vi.stubGlobal("history", {
     pushState: (_state: unknown, _title: string, path: string) => {
       const url = new URL(path, "https://app.example");
@@ -151,9 +150,7 @@ it("uses only local configuration for home, deep links, icons and picker order",
         .map((m) => m.id.toLowerCase()),
     );
     expect(resolveMarket("/", chainId)).toEqual(rows[0]);
-    expect(pickerMarkets(rows, undefined, false).map((r) => r.pair)).toEqual(
-      rows,
-    );
+    expect(pickerMarkets(rows).map((r) => r.pair)).toEqual(rows);
     for (const pair of rows) {
       expect(resolveMarket("/market/" + pair.id, chainId)).toEqual(pair);
       for (const asset of [pair.loan, pair.collateral]) {
@@ -233,16 +230,16 @@ it("only annotates matching configured books and preserves unquoted rows and ord
   };
   const rows = withProductBooks([a, b], [extra, profile]);
   expect(rows.map((m) => [m.id, m.productBook])).toEqual([
-    [a.id, false],
-    [b.id, true],
+    [a.id, undefined],
+    [b.id, profile],
   ]);
   expect(withProductBooks([], [profile])).toEqual([]);
   expect(compatibleBook(b, { ...profile, canonicalChainId: 1 })).toBe(false);
   expect(compatibleBook(b, { ...profile, loanDecimals: 4 })).toBe(false);
   expect(compatibleBook(b, { ...profile, lltv: "0" })).toBe(false);
-  expect(pickerMarkets(rows, undefined, true).map((r) => r.pair.id)).toEqual([
-    b.id,
-  ]);
+  expect(pickerMarkets(rows)).toEqual(
+    rows.map((pair) => ({ pair, market: undefined })),
+  );
 });
 
 it("reads a single live price and rejects cross-chain results", async () => {

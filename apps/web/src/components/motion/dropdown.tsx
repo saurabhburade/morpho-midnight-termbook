@@ -1,7 +1,7 @@
 import { createContext, useContext, useId, useState } from "react";
 import type { ReactNode } from "react";
 import { LayoutGroup, motion, useReducedMotion } from "motion/react";
-import { EASE_OUT_CSS, SPRING_LAYOUT, SPRING_SWAP } from "@/lib/ease";
+import { SPRING_LAYOUT, SPRING_SWAP } from "@/lib/ease";
 
 export const DropdownMotionContext = createContext(false);
 
@@ -24,7 +24,6 @@ export function useDropdownSurface() {
   const reduce = useReducedMotion();
   return {
     "data-dropdown-instant": instant || reduce || undefined,
-    style: { transitionTimingFunction: EASE_OUT_CSS },
   };
 }
 

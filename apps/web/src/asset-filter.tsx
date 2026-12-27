@@ -106,7 +106,7 @@ export function AssetFilter({
                   />
                   <span className="flex flex-col">
                     <span>{asset.name || asset.symbol}</span>
-                    <span className="text-xs text-muted-foreground">
+                    <span className="text-label text-muted-foreground">
                       {asset.symbol} · {asset.network}
                     </span>
                   </span>

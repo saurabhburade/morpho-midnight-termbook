@@ -73,6 +73,7 @@ test("a shared quote book routes reads to the selected deployment", async () => 
       {
         network,
         chainId: pin.chainId,
+        supportsExactApr: network === "base",
         product: zeroAddress,
         core: market.midnight,
         blueFactory: pin.blueFactory as Hex,
@@ -119,6 +120,10 @@ test("a shared quote book routes reads to the selected deployment", async () => 
     const path = `${origin}/quotes/0x${"00".repeat(32)}`;
     const response = await fetch(`${origin}/deployments`);
     const deployments = await response.json();
+    expect(deployments).toMatchObject([
+      { supportsExactApr: false },
+      { supportsExactApr: true },
+    ]);
     expect(
       deployments.map(
         (row: { canonicalChainId: number }) => row.canonicalChainId,

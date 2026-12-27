@@ -1,4 +1,8 @@
 // Dedicated local Base stack. Never use the shared Envio development containers.
+import {
+  baseIndexerDirectory,
+  baseIndexerProject,
+} from "./base-indexer-scope.mjs";
 import { spawn, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -12,7 +16,7 @@ const base = resolveChains(await readChainFile({}), {}).find(
 );
 if (!base?.product.address || !base.product.fromBlock)
   throw Error("No configured Base product");
-const root = ".data/envio-base-v4";
+const root = baseIndexerDirectory;
 mkdirSync(root, { recursive: true, mode: 0o700 });
 function localSecret(name) {
   const path = root + "/" + name;
@@ -39,7 +43,7 @@ const compose = [
   "-f",
   "apps/indexer/compose.base.yaml",
   "-p",
-  "midnight-base-v4",
+  baseIndexerProject,
 ];
 execFileSync("docker", [...compose, "up", "-d", "--pull", "never"], {
   env: { ...clean, BASE_LOCAL_PG_PASSWORD: pg, BASE_LOCAL_ADMIN_SECRET: admin },

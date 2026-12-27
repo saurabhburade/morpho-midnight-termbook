@@ -1,6 +1,5 @@
 import type { Deployment } from "./market";
 import { skipToken, useQueries, useQuery } from "@tanstack/react-query";
-import { useSyncExternalStore } from "react";
 import {
   type BlueMarket,
   configuredMarkets,
@@ -17,22 +16,12 @@ export function marketRoute(path: string) {
   );
 }
 
-function subscribe(listener: () => void) {
-  window.addEventListener("popstate", listener);
-  window.addEventListener("marketchange", listener);
-  return () => {
-    window.removeEventListener("popstate", listener);
-    window.removeEventListener("marketchange", listener);
-  };
-}
-
 export function navigateMarket(id?: string, chainId?: number) {
   const path = id ? `/${id.toLowerCase()}` : "/";
   const target =
     path + (chainId ? `?chainId=${chainId}` : (location.search ?? ""));
   if (location.pathname + (location.search ?? "") === target) return;
   history.pushState(null, "", target);
-  window.dispatchEvent(new Event("marketchange"));
 }
 
 export function midnightCatalog(pair?: BlueMarket) {
@@ -60,8 +49,7 @@ export function resolveMarket(path: string, chainId?: number) {
   return rows.find((row) => row.id === id);
 }
 
-export function useMarketRoute(chainId?: number) {
-  const path = useSyncExternalStore(subscribe, () => location.pathname);
+export function useMarketRoute(path: string, chainId?: number) {
   const id = marketRoute(path);
   const row = resolveMarket(path, chainId);
   const prices = useQueries({

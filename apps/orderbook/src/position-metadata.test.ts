@@ -3,7 +3,7 @@ import type { PublicClient } from "viem";
 import { Book } from "./book.ts";
 import type { Deployment } from "../../../packages/sdk/src/index.ts";
 import { QuoteStore } from "./store.ts";
-import { indexedPositionOpenings } from "./position-metadata.ts";
+import { indexedPositionMetadata } from "./position-metadata.ts";
 const hex = (digit: string) => `0x${digit.repeat(64)}` as `0x${string}`;
 const maker = `0x${"a".repeat(40)}` as const;
 const taker = `0x${"b".repeat(40)}` as const;
@@ -39,14 +39,18 @@ test("position opening uses authoritative first fill block for maker borrower an
     },
   } as unknown as PublicClient;
   const profile = { core: maker, product: maker, wrapped: maker } as Deployment;
-  const reload = () => {
+  const reload = (blocks = [101n, 100n]) => {
     const book = new Book(client, profile, new QuoteStore("unused"), 0n);
     vi.spyOn(book, "fills").mockResolvedValue(
-      [101n, 100n].map((blockNumber) => ({
+      blocks.map((blockNumber) => ({
         marketId: market,
         maker,
         taker,
         buy: false,
+        units: 100n,
+        tenor: 365 * 86400,
+        buyerAssets: 80n,
+        sellerAssets: 50n,
         blockNumber,
         executionTimestamp: 1n,
       })) as Awaited<ReturnType<Book["fills"]>>,
@@ -54,12 +58,25 @@ test("position opening uses authoritative first fill block for maker borrower an
     return book;
   };
   expect(await reload().positions(taker)).toMatchObject([
-    { side: "lend", openedAt: 1000, maturity: 9000, credit: 100n },
+    {
+      side: "lend",
+      openedAt: 1000,
+      maturity: 9000,
+      credit: 100n,
+      fixedApr: null,
+      principal: null,
+    },
   ]);
   expect(await reload().positions(maker)).toMatchObject([
     { side: "borrow", openedAt: 1000, maturity: 9000, debt: 100n },
   ]);
   expect(await reload().positions(taker)).toMatchObject([{ openedAt: 1000 }]);
+  expect(await reload([100n]).positions(taker)).toMatchObject([
+    { fixedApr: 25, principal: 80n },
+  ]);
+  expect(await reload([100n]).positions(maker)).toMatchObject([
+    { fixedApr: 100, principal: 50n },
+  ]);
 });
 test("position query reads persisted indexed opening metadata scoped to wallet, chain and product", async () => {
   const fetcher = vi.fn(
@@ -78,9 +95,9 @@ test("position query reads persisted indexed opening metadata scoped to wallet, 
   const book = { deployment: { chainId: 31337 }, product: maker } as Book;
   expect(
     (
-      await indexedPositionOpenings(book, taker, 200n, "http://indexer.test")
+      await indexedPositionMetadata(book, taker, 200n, "http://indexer.test")
     ).get(market),
-  ).toBe(123n);
+  ).toEqual({ openedAt: 123n });
   expect(
     JSON.parse(fetcher.mock.calls[0]?.[1]?.body as string).variables,
   ).toMatchObject({

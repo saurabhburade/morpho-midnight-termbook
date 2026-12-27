@@ -1,6 +1,6 @@
-import { formatUnits } from "viem";
 import {
   aprLabel,
+  formatTokenUnits,
   type Deployment,
   type QuoteAction,
   maturityDate,
@@ -15,7 +15,7 @@ export function quoteCancellationDetails(
   operation: Exclude<QuoteAction, "withdraw-blue"> = "cancel",
 ) {
   const { loanDecimals, loanSymbol, collateralSymbol, network } = deployment;
-  const loanAmount = (raw: string) => formatUnits(BigInt(raw), loanDecimals);
+  const loanAmount = (raw: string) => formatTokenUnits(raw, loanDecimals);
   const amounts = [];
   if (row.maxAssets !== undefined)
     amounts.push(`${loanAmount(row.maxAssets)} ${loanSymbol} signed`);
@@ -37,14 +37,14 @@ export function quoteCancellationDetails(
   if (amounts.length)
     summary.unshift({ label: "Order size", value: amounts.join(" · ") });
 
-  const fundingEffect =
+  const warningDetail =
     operation === "cancel-and-withdraw"
-      ? " Confirm cancellation, then confirm a separate withdrawal of the full Blue deposit to your wallet. Withdrawal requires available Blue liquidity and no other open quotes using this deposit."
+      ? "Confirm cancellation, then confirm a separate withdrawal of the full Blue deposit to your wallet. Withdrawal requires available Blue liquidity and no other open quotes using this deposit."
       : row.fundingSource === "blue"
-        ? " Unused funds stay in Morpho Blue until you withdraw them. You can reuse the available balance for a new Blue-funded quote."
-        : row.fundingSource === "escrow"
-          ? " Unused locked collateral returns to your wallet."
-          : "";
+        ? "Unused funds stay in Morpho Blue until you withdraw them. You can reuse the available balance for a new Blue-funded quote."
+        : undefined;
+  const warning =
+    "This closes the remaining quote capacity. Existing positions follow their original terms.";
 
   return {
     hero: {
@@ -53,6 +53,10 @@ export function quoteCancellationDetails(
       symbol: loanSymbol,
     },
     summary,
-    warning: `This closes the remaining quote capacity. Existing positions follow their original terms.${fundingEffect}`,
+    warning:
+      row.fundingSource === "escrow" && !warningDetail
+        ? `${warning} Unused locked collateral returns to your wallet.`
+        : warning,
+    warningDetail,
   };
 }

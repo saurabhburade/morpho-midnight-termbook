@@ -189,7 +189,7 @@ export function LineChartPlot({
     return (
       <div className={plotClassName}>
         <div ref={ref} className="relative w-full" style={style}>
-          <p className="flex h-full items-center justify-center text-sm text-muted-foreground">
+          <p className="flex h-full items-center justify-center text-body text-muted-foreground">
             {emptyLabel ?? xy("noData")}
           </p>
         </div>
@@ -446,7 +446,7 @@ export function LineChartPlot({
           {loading ? (
             <motion.output
               key="loading"
-              className="pointer-events-none absolute flex items-center justify-center text-xs text-muted-foreground"
+              className="pointer-events-none absolute flex items-center justify-center text-label text-muted-foreground"
               style={{
                 left: AXIS,
                 right: rightPadding,
@@ -522,7 +522,7 @@ export function LineChartPlot({
               (n - 1 - i) % stride === 0 ? (
                 <span
                   key={category}
-                  className="absolute top-0.5 -translate-x-1/2 text-[11px] whitespace-nowrap text-muted-foreground transition-opacity duration-150"
+                  className="absolute top-0.5 -translate-x-1/2 text-caption whitespace-nowrap text-muted-foreground transition-opacity duration-150"
                   style={{
                     left: x(i),
                     opacity:
@@ -551,7 +551,7 @@ export function LineChartPlot({
               }}
               transition={{ x: spring, opacity: { duration: 0.12 } }}
             >
-              <span className="block -translate-x-1/2 overflow-hidden rounded-full bg-primary px-2 py-0.5 text-[11px] leading-4 font-medium whitespace-nowrap text-primary-foreground">
+              <span className="block -translate-x-1/2 overflow-hidden rounded-full bg-primary px-2 py-0.5 text-caption leading-4 font-medium whitespace-nowrap text-primary-foreground">
                 <AnimatePresence mode="popLayout" initial={false}>
                   <motion.span
                     key={categories[active]}

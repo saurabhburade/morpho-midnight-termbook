@@ -1,6 +1,7 @@
+import chains from "../../../packages/sdk/chains.json" with { type: "json" };
 import { liveHoldings } from "./base-adapters";
 import { remember, savedTerms } from "./base-adapters";
-import { beforeEach, afterEach, test, expect, vi } from "vitest";
+import { test, expect, vi } from "vitest";
 import {
   createWalletClient,
   custom,
@@ -21,20 +22,20 @@ import { markets } from "./config/markets";
 import { marketId, networks } from "../../../packages/sdk/src/chain.ts";
 import {
   POLICY_HASH,
+  BASE_TICK_PRODUCT,
   digestQuote,
   typedQuote,
 } from "../../../packages/sdk/src/quote.ts";
 import type { Deployment } from "./market";
 import type { WalletSession } from "./wallet-config";
 
-const runtime =
-  "0x559a8996616b956bafc15c1fc0a042b85ce51b7a4dee4cf9de9d96b41dac1c16";
+const pin = chains.find((chain) => chain.chainId === 8453)?.product;
 vi.mock("viem", async (original) => {
   const lib = await original<typeof import("viem")>();
   return {
     ...lib,
     keccak256: (input: Hex) =>
-      input === "0x1234" ? runtime : lib.keccak256(input),
+      input === "0x1234" ? pin?.runtimeHash : lib.keccak256(input),
   };
 });
 const pair = markets[0];
@@ -44,6 +45,7 @@ const d: Deployment = {
   network: "base",
   id: "base-" + pair.id,
   product: baseProduct,
+  supportsExactApr: baseProduct !== BASE_TICK_PRODUCT,
   core: networks.base.core as Hex,
   policyHash: POLICY_HASH,
   tradingMarketId: pair.id,
@@ -59,15 +61,11 @@ const d: Deployment = {
   lltv: pair.lltvWad,
   oracle: pair.oracle,
 };
-beforeEach(() => {
-  vi.stubEnv("VITE_BASE_TRADING", "1");
-});
-afterEach(() => vi.unstubAllEnvs());
-test("only opted-in verified Base profiles and compatible native position IDs qualify", () => {
+test("verified Base profiles trade in the standard build and retain position validation", () => {
   expect(canTrade(d)).toBe(true);
   for (const changes of [
     { chainId: 1 },
-    { chainId: 31338 },
+    { supportsExactApr: !d.supportsExactApr },
     { tradingMarketId: markets[1].id },
     { loanDecimals: 18 },
     { policyHash: zeroHash },
@@ -100,6 +98,7 @@ test("only opted-in verified Base profiles and compatible native position IDs qu
     maturity: 123,
     credit: "0",
     debt: "1000001",
+    principal: "990000",
     collateral: [{ token: d.wrappedCollateral, assets: "1000000000000000001" }],
   };
   const data = {
@@ -120,14 +119,13 @@ test("only opted-in verified Base profiles and compatible native position IDs qu
       side: "borrow",
       credit: 0n,
       debt: 1000001n,
+      principal: 990000n,
       collateral: 1000000000000000001n,
       redeemable: 0n,
     },
   ]);
   expect(compatiblePosition(d, id, 124)).toBe(false);
   expect(compatiblePosition(d, zeroHash, 123)).toBe(false);
-  vi.stubEnv("VITE_BASE_TRADING", "0");
-  expect(canTrade(d)).toBe(false);
 });
 function fake() {
   const state = {
@@ -151,7 +149,7 @@ function fake() {
   const reader = {
     getCode: async () => state.code,
     getBlock: async () => ({
-      number: 74577536n,
+      number: BigInt(pin?.fromBlock ?? 0) + 1n,
       timestamp: BigInt(Math.floor(Date.now() / 1000)),
     }),
     call,
@@ -255,4 +253,24 @@ test("recover callback salts and unsigned terms only for the right account and t
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+test("Base APR signatures bind untagged basis points to the new product and chain", () => {
+  const { q } = fake();
+  const product = pair.irm;
+  const tagged = { ...q, tick: 0x8000 + 800 };
+  for (const chainId of [8453, 31338]) {
+    const signed = typedQuote(chainId, product, tagged);
+    expect(signed.message).toMatchObject({ aprBps: 800 });
+    expect(signed.message).not.toHaveProperty("tick");
+    expect(signed.types.Quote[6]).toEqual({ name: "aprBps", type: "uint16" });
+  }
+  expect(typedQuote(8453, baseProduct, q).message).toEqual(q);
+  expect(typedQuote(8453, product, q).message).toEqual(q);
+  expect(digestQuote(8453, product, tagged)).not.toBe(
+    digestQuote(31338, product, tagged),
+  );
+  expect(digestQuote(8453, product, tagged)).not.toBe(
+    digestQuote(8453, pair.oracle, tagged),
+  );
 });

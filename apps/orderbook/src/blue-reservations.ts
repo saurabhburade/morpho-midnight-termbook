@@ -39,7 +39,7 @@ export async function blueFundingSources(
           loanSymbol: d.loanSymbol,
           loanDecimals: d.loanDecimals,
         };
-        return (await store.all()).flatMap(({ signed: { quote } }) =>
+        return (await store.all()).flatMap(({ id, signed: { quote } }) =>
           quote.buy &&
           same(quote.maker, wallet) &&
           quote.blueMarketId !== NO_BLUE_MARKET &&
@@ -51,22 +51,27 @@ export async function blueFundingSources(
                   factory: d.blueFactory,
                   marketId: quote.blueMarketId,
                   salt: quote.salt,
+                  quote: {
+                    id,
+                    product: d.product,
+                    tradingMarketId: quote.tradingMarketId,
+                    collateralSymbol: d.collateralSymbol,
+                    tenor: quote.tenor,
+                  },
                 },
               ]
             : [],
         );
       }),
   );
-  return [
-    ...new Map(
-      entries
-        .flat()
-        .map((row) => [
-          `${row.factory}/${row.marketId}/${row.salt}`.toLowerCase(),
-          row,
-        ]),
-    ).values(),
-  ];
+  const sources = Map.groupBy(entries.flat(), (row) =>
+    `${row.factory}/${row.marketId}/${row.salt}`.toLowerCase(),
+  );
+  return Array.from(sources.values(), (rows) => {
+    const { factory, marketId, salt, profile } = rows[0];
+    const quotes = new Map(rows.map(({ quote }) => [quote.id, quote]));
+    return { factory, marketId, salt, profile, quotes: [...quotes.values()] };
+  });
 }
 
 // Serialize the capacity check and durable publication across products in this

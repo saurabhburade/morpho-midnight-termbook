@@ -21,7 +21,13 @@ export function crossingMatch(bids: QuoteRow[], asks: QuoteRow[]) {
           bid,
           ask,
           units,
-          ...settle(true, bid.tick, BigInt(bid.settlementFee), units),
+          ...settle(
+            true,
+            bid.tick,
+            BigInt(bid.settlementFee),
+            units,
+            bid.tenor,
+          ),
         };
     }
 }
@@ -44,6 +50,7 @@ export type Deployment = {
   oracle?: Address;
   tradingMarketId: Hex;
   policyHash: Hex;
+  supportsExactApr?: boolean;
   tenors: number[];
   loanToken: Address;
   loanSymbol: string;
@@ -89,6 +96,8 @@ export type QuoteRow = {
 
 export type Book = {
   snapshot: { blockNumber: string; timestamp: string; stale: boolean };
+  tickSpacing?: number;
+  zeroFees?: boolean;
   collateralPricing?: { price: string; lltv: string; blueLltv?: string } | null;
   bids: QuoteRow[];
   asks: QuoteRow[];
@@ -120,6 +129,7 @@ export type QuoteInput = {
   blueMarket: string;
   collateralPerUnitWad: bigint;
   maxCollateral: string;
+  reviewedTick?: number;
   directWallet?: boolean;
   revolving?: boolean;
   lockCollateral?: boolean;
@@ -131,6 +141,11 @@ const shortNumber = new Intl.NumberFormat("en-US", {
 const moneyNumber = new Intl.NumberFormat("en-US", {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
+});
+const tokenNumber = new Intl.NumberFormat("en-US", {
+  maximumFractionDigits: 6,
+  maximumSignificantDigits: 4,
+  roundingPriority: "morePrecision",
 });
 const compactNumber = new Intl.NumberFormat("en-US", {
   notation: "compact",
@@ -167,15 +182,28 @@ export const apr = (q: QuoteRow) =>
 export const aprLabel = (q: QuoteRow) => apr(q)?.toFixed(2) ?? "0.00";
 export const fillable = (q: QuoteRow) =>
   q.status === "active" || q.status === "partially filled";
-export const display = (
+export function display(
   raw: bigint | string,
   decimals: number,
   precise = false,
-) =>
-  (precise ? moneyNumber : shortNumber).format(
-    Number(formatUnits(BigInt(raw), decimals)),
+) {
+  const value = BigInt(raw);
+  if (precise && value > 0n && value * 100n < 10n ** BigInt(decimals))
+    return "<0.01";
+  return (precise ? moneyNumber : shortNumber).format(
+    formatUnits(value, decimals) as `${number}`,
   );
+}
 export const compact = (amount: number) => compactNumber.format(amount);
+export const formatHealth = (value: number) => moneyNumber.format(value);
+
+// Keep decimal strings intact even above Number.MAX_SAFE_INTEGER.
+export const formatTokenAmount = (exact: string) =>
+  /^0\.0{8}\d*[1-9]/.test(exact)
+    ? "<0.00000001"
+    : tokenNumber.format(exact as `${number}`);
+export const formatTokenUnits = (raw: bigint | string, decimals: number) =>
+  formatTokenAmount(formatUnits(BigInt(raw), decimals));
 export function bookValue(value: bigint, decimals: number, fixed = false) {
   const exact = formatUnits(value, decimals);
   const amount = Number(exact);

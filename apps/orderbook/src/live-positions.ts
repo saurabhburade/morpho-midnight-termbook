@@ -4,9 +4,10 @@ import {
   fixedHex,
   position,
   uint,
+  WAD,
 } from "../../../packages/sdk/src/index.ts";
 import type { PositionSource } from "./position-metadata.ts";
-import { indexedPositionOpenings } from "./position-metadata.ts";
+import { indexedPositionMetadata } from "./position-metadata.ts";
 
 type RestPosition = {
   chain_id: number;
@@ -15,6 +16,8 @@ type RestPosition = {
   loan_token: string;
   maturity: number;
   created_at: number;
+  cost_basis?: string | null;
+  effective_apr?: number | null;
   credit: string;
   debt: string;
   collaterals: { token: string; amount: string }[];
@@ -47,13 +50,24 @@ async function morphoPositions(wallet: Address, chainId: number) {
         address(row.user_address) !== address(wallet)
       )
         throw new Error("Position scope mismatch");
+      const credit = uint(row.credit, 256);
+      const debt = uint(row.debt, 256);
       rows.push({
         id: fixedHex(row.market_id, 32),
         loanToken: address(row.loan_token),
         maturity: Number(uint(row.maturity, 53)),
         openedAt: Number(uint(row.created_at, 53)),
-        credit: uint(row.credit, 256),
-        debt: uint(row.debt, 256),
+        principal:
+          (debt || credit) && row.cost_basis != null
+            ? uint(row.cost_basis, 256) / WAD
+            : null,
+        fixedApr:
+          typeof row.effective_apr === "number" &&
+          Number.isFinite(row.effective_apr)
+            ? row.effective_apr * 100
+            : null,
+        credit,
+        debt,
         collateral: row.collaterals.map((c) => ({
           token: address(c.token),
           assets: uint(c.amount, 256),
@@ -77,13 +91,13 @@ async function productPositions(book: PositionSource, wallet: Address) {
     throw new Error("Position index unavailable");
   const snapshot = await book.snapshot();
   if (snapshot.stale) throw new Error("Stale chain");
-  const markets = await indexedPositionOpenings(
+  const markets = await indexedPositionMetadata(
     book,
     wallet,
     snapshot.blockNumber,
   );
   const rows = [];
-  for (const [id, openedAt] of markets) {
+  for (const [id, { openedAt, lend, borrow }] of markets) {
     const current = await position(
       book.client,
       id,
@@ -93,11 +107,15 @@ async function productPositions(book: PositionSource, wallet: Address) {
     );
     const collateral = current.collateral.filter((c) => c.assets > 0n);
     if (!current.credit && !current.debt && !collateral.length) continue;
+    const fill = current.debt ? borrow : lend;
+    const units = current.debt || current.credit;
     rows.push({
       id,
       loanToken: current.market.loanToken,
       maturity: Number(current.market.maturity),
       openedAt: Number(openedAt),
+      principal: units > 0n && fill?.units === units ? fill.assets : null,
+      fixedApr: fill && units > 0n && units <= fill.units ? fill.apr : null,
       credit: current.credit,
       debt: current.debt,
       collateral,

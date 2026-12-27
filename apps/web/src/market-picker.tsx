@@ -1,5 +1,5 @@
 import { Popover } from "@base-ui/react/popover";
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { skipToken, useQueries, useQuery } from "@tanstack/react-query";
 import {
   ArrowDownUp,
   Check,
@@ -17,7 +17,9 @@ import {
   useRef,
   useState,
 } from "react";
-import { maturityDate, short } from "./market";
+import { type Book, DAY, type Deployment, maturityDate, short } from "./market";
+import { rateLabel } from "./book-depth";
+import { bookAprs, fillableBookQuotes, readProductBook } from "./order-book";
 import {
   type BlueMarket,
   configuredMarkets,
@@ -42,6 +44,11 @@ type PairTokens = {
   loanToken?: string;
   collateralToken?: string;
 };
+export type SelectedProductBook = {
+  deployment: Deployment;
+  tenor: number;
+  book: Book | null;
+};
 type PickerProps = PairTokens & {
   network: string;
   selectedId?: string;
@@ -50,7 +57,7 @@ type PickerProps = PairTokens & {
   maturity?: number;
   disabled?: boolean;
   lltv?: string;
-  onSelectFork?: () => void;
+  productBook?: SelectedProductBook;
 };
 
 const liquidityFormat = new Intl.NumberFormat("en-US", {
@@ -87,13 +94,23 @@ function MarketPair({
 }
 
 function spreadLabel(bid: bigint | null, ask: bigint | null) {
-  return bid === null || ask === null ? "—" : marketPriceLabel(ask - bid);
+  return marketPriceLabel(bid === null || ask === null ? null : ask - bid);
 }
 
-function usePickerData(chainId: number, open: boolean) {
-  const [midnightOnly, setMidnightOnly] = useState(false);
+function pickerAprLabel(rate: number | null) {
+  return rate === null ? "0.00" : rateLabel(rate);
+}
+
+function usePickerData(
+  chainId: number,
+  open: boolean,
+  deployment?: Deployment,
+) {
   const profiles = useListedBooks();
-  const pairs = withProductBooks(configuredMarkets(chainId), profiles);
+  const pairs = withProductBooks(
+    configuredMarkets(chainId),
+    deployment ? [deployment, ...profiles] : profiles,
+  );
   const previews = [
     ...new Map(
       pairs.filter((p) => !p.productBook).map((p) => [pairKey(p), p]),
@@ -109,39 +126,30 @@ function usePickerData(chainId: number, open: boolean) {
       return match ? [[key, match.market] as const] : [];
     }),
   );
-  const rows = pickerMarkets(pairs, midnight, midnightOnly).map(
-    ({ pair, market }) => {
-      const addresses = [pair.loanToken, pair.collateralToken];
-      const metadata = [pair.loan, pair.collateral];
-      const [loan, collateral] = addresses.map(
-        (address, index) => metadata[index]?.symbol || short(address),
-      );
-      return {
-        pair,
-        loan,
-        market,
-        collateral,
-        keywords: [
-          pair.id,
-          market?.market_id,
-          pair.lltv,
-          ...addresses,
-          ...metadata.flatMap((token) =>
-            token ? [token.symbol, token.name] : [],
-          ),
-        ]
-          .join(" ")
-          .toLowerCase(),
-      };
-    },
-  );
-  return {
-    rows,
-    midnightOnly,
-    setMidnightOnly,
-    pending: results.some((r) => r.isPending),
-    failed: results.some((r) => r.isError),
-  };
+  return pickerMarkets(pairs, midnight).map(({ pair, market }) => {
+    const addresses = [pair.loanToken, pair.collateralToken];
+    const metadata = [pair.loan, pair.collateral];
+    const [loan, collateral] = addresses.map(
+      (address, index) => metadata[index]?.symbol || short(address),
+    );
+    return {
+      pair,
+      loan,
+      market,
+      collateral,
+      keywords: [
+        pair.id,
+        market?.market_id,
+        pair.lltv,
+        ...addresses,
+        ...metadata.flatMap((token) =>
+          token ? [token.symbol, token.name] : [],
+        ),
+      ]
+        .join(" ")
+        .toLowerCase(),
+    };
+  });
 }
 
 // Mount only the upcoming page's unique tokens. This warms the browser image cache.
@@ -150,7 +158,7 @@ function PageIcons({
   chainId,
 }: {
   chainId: number;
-  rows: ReturnType<typeof usePickerData>["rows"];
+  rows: ReturnType<typeof usePickerData>;
 }) {
   const assets = new Map(
     rows.flatMap(({ pair }) =>
@@ -174,14 +182,18 @@ function PageIcons({
 }
 
 export function MarketPicker(props: PickerProps) {
-  const { loan, collateral, maturity, disabled, onSelectFork } = props;
+  const { loan, collateral, maturity, disabled } = props;
   const [open, setOpen] = useState(false);
-  const data = usePickerData(props.chainId, open);
+  const rows = usePickerData(
+    props.chainId,
+    open,
+    props.productBook?.deployment,
+  );
   const searchRef = useRef<HTMLInputElement>(null);
 
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
-      <PageIcons chainId={props.chainId} rows={data.rows.slice(0, pageSize)} />
+      <PageIcons chainId={props.chainId} rows={rows.slice(0, pageSize)} />
       <Popover.Trigger
         className="market-picker-trigger"
         aria-label="Select a Blue market"
@@ -222,22 +234,19 @@ export function MarketPicker(props: PickerProps) {
           sideOffset={8}
           collisionPadding={12}
         >
-          <Popover.Popup className="market-picker" initialFocus={searchRef}>
+          <Popover.Popup
+            className="market-picker"
+            aria-label={`Blue markets on ${props.network}`}
+            initialFocus={searchRef}
+          >
             <MarketPickerList
               {...props}
-              data={data}
+              rows={rows}
               searchRef={searchRef}
               onSelect={(selection) => {
                 navigateMarket(selection.pair.id, selection.pair.chainId);
                 setOpen(false);
               }}
-              onSelectFork={
-                onSelectFork &&
-                (() => {
-                  onSelectFork();
-                  setOpen(false);
-                })
-              }
             />
           </Popover.Popup>
         </Popover.Positioner>
@@ -247,15 +256,14 @@ export function MarketPicker(props: PickerProps) {
 }
 
 function MarketPickerList({
-  data,
+  rows,
   chainId,
-  network,
   selectedId,
   searchRef,
   onSelect,
-  onSelectFork,
-}: Pick<PickerProps, "chainId" | "network" | "selectedId" | "onSelectFork"> & {
-  data: ReturnType<typeof usePickerData>;
+  productBook,
+}: Pick<PickerProps, "chainId" | "selectedId" | "productBook"> & {
+  rows: ReturnType<typeof usePickerData>;
   onSelect: (row: { pair: BlueMarket }) => void;
   searchRef: RefObject<HTMLInputElement | null>;
 }) {
@@ -264,7 +272,6 @@ function MarketPickerList({
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
   const [highlight, setHighlight] = useState<string>();
-  const { rows, pending, failed, midnightOnly, setMidnightOnly } = data;
   const terms = search
     .toLowerCase()
     .split(/[\s/+]+/)
@@ -318,6 +325,38 @@ function MarketPickerList({
   const fillsByMarket = new Map(
     requestedIds.map((id, index) => [id, fills[index].data]),
   );
+  const productTenors = visible.map(({ pair }) => {
+    const { productBook: deployment } = pair;
+    const tenor = productBook?.tenor;
+    return tenor !== undefined && deployment?.tenors.includes(tenor)
+      ? tenor
+      : deployment?.tenors[0];
+  });
+  const productBooks = useQueries({
+    queries: visible.map(({ pair }, index) => {
+      const { productBook: deployment } = pair;
+      const tenor = productTenors[index];
+      return {
+        queryKey: [
+          "picker-product-book",
+          chainId,
+          pair.id,
+          deployment?.id,
+          tenor,
+        ],
+        queryFn:
+          deployment &&
+          deployment.id !== productBook?.deployment.id &&
+          tenor !== undefined
+            ? ({ signal }: { signal: AbortSignal }) =>
+                readProductBook(deployment.id, tenor, signal)
+            : skipToken,
+        retry: false,
+        staleTime: 10_000,
+        refetchInterval: 15_000,
+      };
+    }),
+  });
 
   function goToPage(next: number) {
     setPage(next);
@@ -384,31 +423,6 @@ function MarketPickerList({
           <X size={16} />
         </Popover.Close>
       </div>
-      <div className="market-picker-context">
-        <Popover.Title>Blue markets · Midnight prices</Popover.Title>
-        <span className="market-picker-network">{network}</span>
-        <label className="market-picker-filter">
-          <input
-            type="checkbox"
-            checked={midnightOnly}
-            onChange={(event) => {
-              const checked = event.currentTarget.checked;
-              setMidnightOnly(checked);
-              goToPage(0);
-            }}
-          />
-          Midnight only
-        </label>
-        {onSelectFork ? (
-          <button
-            className="market-picker-fork"
-            type="button"
-            onClick={onSelectFork}
-          >
-            Back to markets
-          </button>
-        ) : null}
-      </div>
       <div className="market-picker-main" ref={rowsRef}>
         {visible.length ? (
           <div className="market-picker-columns" aria-hidden="true">
@@ -419,9 +433,13 @@ function MarketPickerList({
             <span title="Loan assets received by the seller per unit">
               Last fill
             </span>
-            <span>Best bid</span>
-            <span>Best ask</span>
-            <span>Spread</span>
+            <span title="Best bid, shown as fixed APR for TermProduct">
+              Best bid
+            </span>
+            <span title="Best ask, shown as fixed APR for TermProduct">
+              Best ask
+            </span>
+            <span title="Gap between the best bid and ask">Spread</span>
           </div>
         ) : null}
         <div id={listId} role="listbox" aria-label="Blue markets">
@@ -431,6 +449,18 @@ function MarketPickerList({
             const { id } = pair;
             const marketId = row.market?.market_id ?? "";
             const { bid = null, ask = null } = books.data?.[marketId] ?? {};
+            const activeProduct =
+              productBook && productBook.deployment.id === pair.productBook?.id;
+            const tenor = activeProduct
+              ? productBook.tenor
+              : productTenors[index];
+            const productRates = pair.productBook
+              ? bookAprs(
+                  fillableBookQuotes(
+                    activeProduct ? productBook.book : productBooks[index].data,
+                  ),
+                )
+              : null;
             const selected = id === selectedId;
             return (
               <button
@@ -443,11 +473,11 @@ function MarketPickerList({
                 className="market-picker-row"
                 data-highlighted={id === highlighted}
                 title={
-                  pair.productBook
-                    ? "Rolling TermProduct book"
+                  tenor !== undefined
+                    ? `TermProduct · ${tenor / DAY} day tenor`
                     : row.market
                       ? `Blue ${id} · Midnight prices for ${maturityDate(row.market.maturity)}`
-                      : `Blue ${id} · Public preview`
+                      : `Blue ${id} · Market data`
                 }
                 onClick={() => onSelect(row)}
               >
@@ -478,15 +508,21 @@ function MarketPickerList({
                 </span>
                 <span className="market-picker-price bid-text">
                   <span className="market-picker-price-label">Best bid</span>
-                  {marketPriceLabel(bid)}
+                  {productRates
+                    ? pickerAprLabel(productRates.bid)
+                    : marketPriceLabel(bid)}
                 </span>
                 <span className="market-picker-price ask-text">
                   <span className="market-picker-price-label">Best ask</span>
-                  {marketPriceLabel(ask)}
+                  {productRates
+                    ? pickerAprLabel(productRates.ask)
+                    : marketPriceLabel(ask)}
                 </span>
                 <span className="market-picker-price market-picker-spread">
                   <span className="market-picker-price-label">Spread</span>
-                  {spreadLabel(bid, ask)}
+                  {productRates
+                    ? pickerAprLabel(productRates.spread)
+                    : spreadLabel(bid, ask)}
                 </span>
                 {selected ? (
                   <Check
@@ -501,15 +537,9 @@ function MarketPickerList({
         </div>
         {!visible.length ? (
           <div className="market-picker-status" role="status">
-            {midnightOnly && pending
-              ? "Loading reference prices…"
-              : midnightOnly && failed
-                ? "Reference prices unavailable. Clear Midnight only to see all pairs."
-                : rows.length
-                  ? "No matching pairs."
-                  : midnightOnly
-                    ? "No active Midnight markets."
-                    : "No configured markets on this network."}
+            {rows.length
+              ? "No matching pairs."
+              : "No configured markets on this network."}
           </div>
         ) : null}
       </div>

@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { zeroAddress, zeroHash } from "viem";
 import { capacity, bookValue, DAY, type QuoteRow } from "./market";
-import { bookLevels, quoteApr } from "./order-book";
+import { rateLabel } from "./book-depth";
+import {
+  bookAprs,
+  bookLevels,
+  fillableBookQuotes,
+  quoteApr,
+} from "./order-book";
 
 const quote: QuoteRow = {
   id: zeroHash,
@@ -20,6 +26,39 @@ const quote: QuoteRow = {
   funding: "10000000000",
   allowedTaker: zeroAddress,
 };
+
+it("shows the fillable 5.25% bid when the ask side is empty", () => {
+  const bid = {
+    ...quote,
+    status: "partially filled",
+    tenor: 30 * DAY,
+    unitPrice: "995703470000000000",
+    indicatedAprWad: "52500000000000000",
+  };
+  const quotes = fillableBookQuotes({
+    snapshot: { blockNumber: "1", timestamp: "1", stale: false },
+    bids: [
+      {
+        ...bid,
+        unitPrice: "996000000000000000",
+        status: "currently unfillable",
+      },
+      {
+        ...bid,
+        unitPrice: "995000000000000000",
+        indicatedAprWad: "61000000000000000",
+      },
+      bid,
+    ],
+    asks: [],
+  });
+  const rates = bookAprs(quotes);
+
+  expect(rateLabel(rates.bid)).toBe("5.25%");
+  expect(rates.ask).toBeNull();
+  expect(rates.spread).toBeNull();
+  expect(bookLevels([bid])[0].label).toBe("5.25%");
+});
 
 describe("order book amounts", () => {
   it("shows collateral-limited ask size in the quotes table", () => {
@@ -65,14 +104,14 @@ describe("order book amounts", () => {
   });
 });
 
-describe("order book display order", () => {
+describe("order book depth", () => {
   const bids = [
     { ...quote, tick: 3235, unitPrice: "990000000000000000" },
     { ...quote, tick: 3237, unitPrice: "980000000000000000" },
     { ...quote, tick: 3239, unitPrice: "970000000000000000" },
   ];
 
-  it("shows the highest bid APR first and accumulates sizes in display order", () => {
+  it("accumulates bid sizes from the highest APR", () => {
     const levels = bookLevels(bids);
     expect(levels.map(({ entries }) => entries[0].row.unitPrice)).toEqual([
       "970000000000000000",

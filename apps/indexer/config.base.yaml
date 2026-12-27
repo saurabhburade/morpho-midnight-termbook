@@ -13,10 +13,14 @@ contracts:
         field_selection:
           transaction_fields:
             - hash
+      - event: ExactAprFilled
+        field_selection:
+          transaction_fields:
+            - hash
 chains:
   - id: 8453
-    start_block: ${ENVIO_BASE_FROM_BLOCK:-74577535}
+    start_block: ${ENVIO_BASE_FROM_BLOCK:-75789337}
     max_reorg_depth: 200
     contracts:
       - name: TermProduct
-        address: "${ENVIO_BASE_PRODUCT_ADDRESS:-0x818950783F5E8135Eab848a695518763c24e9625}"
+        address: "${ENVIO_BASE_PRODUCT_ADDRESS:-0xa5D28dABE32e72E2136E5693719197E41958b5fE}"

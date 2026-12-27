@@ -140,7 +140,7 @@ function SelectLabel({
   return (
     <SelectPrimitive.GroupLabel
       data-slot="select-label"
-      className={cn("px-1.5 py-1 text-xs text-muted-foreground", className)}
+      className={cn("px-1.5 py-1 text-label text-muted-foreground", className)}
       {...props}
     />
   );
@@ -161,7 +161,7 @@ function SelectItem({
         </div>
       )}
       className={cn(
-        "relative isolate grid w-full grid-cols-[minmax(0,1fr)_1rem] cursor-default items-center gap-3 rounded-md px-2.5 py-1 text-sm outline-hidden select-none data-highlighted:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 *:[span]:last:flex *:[span]:last:items-center *:[span]:last:gap-2",
+        "relative isolate grid w-full grid-cols-[minmax(0,1fr)_1rem] cursor-default items-center gap-3 rounded-md px-2.5 py-1 text-body outline-hidden select-none data-highlighted:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 *:[span]:last:flex *:[span]:last:items-center *:[span]:last:gap-2",
         className,
       )}
       {...props}

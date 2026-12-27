@@ -1,5 +1,4 @@
 import { formatUnits } from "viem";
-import { MidnightTicket, type Draft } from "./midnight-ticket";
 import { MidnightAccount } from "./midnight-account";
 import { rateLabel } from "./book-depth";
 import { depthRows } from "./midnight-order";
@@ -10,15 +9,15 @@ import {
   type ReactNode,
   useLayoutEffect,
   useRef,
-  useState,
 } from "react";
-import { BookAmount } from "./book-amount";
+import { Skeleton } from "@/components/ui/skeleton";
+import { BookAmount, BookLevelsSkeleton } from "./book-amount";
 import { closestRateMarket } from "./market-rate";
 import { rollingTenors } from "./tenor-control";
-import { DAY, short, compact, type Deployment } from "./market";
+import { DAY, short, compact } from "./market";
 import { type BlueMarket, pairKey, readMarketBook } from "./market-catalog";
-import { navigateMarket, midnightCatalog } from "./market-route";
-import { MarketPicker } from "./market-picker";
+import { midnightCatalog } from "./market-route";
+import { MarketPicker, type SelectedProductBook } from "./market-picker";
 import { MarketLineChart } from "./market-line-chart";
 import { MarketParameters } from "./market-parameters";
 
@@ -28,10 +27,8 @@ function PublicBookLevels({
   decimals,
   showEmpty,
   loading,
-  select,
 }: {
   levels: ReturnType<typeof depthRows>;
-  select: (draft: Draft) => void;
   side: "bid" | "ask";
   decimals?: number;
   showEmpty: boolean;
@@ -54,24 +51,10 @@ function PublicBookLevels({
       aria-label={title}
     >
       {loading ? (
-        [1, 2, 3, 4, 5, 6].map((row) => (
-          <div className="book-level" key={row} aria-hidden="true">
-            <span className="market-placeholder" />
-            <span className="market-placeholder" />
-            <span className="market-placeholder" />
-          </div>
-        ))
+        <BookLevelsSkeleton />
       ) : visible.length ? (
         visible.map((level) => (
-          <button
-            type="button"
-            onClick={() =>
-              select({
-                side: side === "bid" ? "borrow" : "lend",
-                type: "market",
-                value: formatUnits(level.total, decimals ?? 18),
-              })
-            }
+          <div
             className="book-level"
             key={level.label}
             style={
@@ -85,7 +68,7 @@ function PublicBookLevels({
             <strong>{level.label}</strong>
             <BookAmount value={level.size} decimals={decimals} fixed />
             <BookAmount value={level.total} decimals={decimals} fixed />
-          </button>
+          </div>
         ))
       ) : showEmpty ? (
         <p className="levels-empty">No active {title.toLowerCase()}</p>
@@ -97,7 +80,7 @@ function PublicBookLevels({
 export function TradingMarket({
   chainId,
   network,
-  deployment,
+  productBook,
   selected,
   loading = false,
   disabled,
@@ -110,7 +93,7 @@ export function TradingMarket({
 }: {
   chainId: number;
   network: string;
-  deployment?: Deployment;
+  productBook?: SelectedProductBook;
   selected?: BlueMarket;
   loading?: boolean;
   disabled?: boolean;
@@ -121,6 +104,7 @@ export function TradingMarket({
   forkBook?: ReactNode;
   forkTicket?: ReactNode;
 }) {
+  const deployment = productBook?.deployment;
   const midnight = useQuery({
     ...midnightCatalog(selected),
     enabled: !!selected && !deployment,
@@ -128,19 +112,14 @@ export function TradingMarket({
   });
   const match =
     selected && midnight.data?.find((p) => p.id === pairKey(selected));
-  const [tenor, setTenor] = useState(30 * DAY);
   const now = Math.floor(Date.now() / 1000);
-  // Fixed-date Midnight books are references for the rolling preview.
-  const market = closestRateMarket(match?.terms ?? [], tenor || 30 * DAY, now, [
-    ...rollingTenors,
-    tenor || 30 * DAY,
-  ]);
+  const market = closestRateMarket(
+    match?.terms ?? [],
+    30 * DAY,
+    now,
+    rollingTenors,
+  );
   const seconds = market ? market.maturity - now : 0;
-  const [draft, change] = useState<Draft>({
-    type: "market",
-    side: "lend",
-    value: "",
-  });
 
   const marketId = market?.market_id;
   const book = useQuery({
@@ -195,6 +174,7 @@ export function TradingMarket({
         <MarketPicker
           chainId={chainId}
           network={network}
+          productBook={productBook}
           selectedId={selected?.id}
           loanToken={selected?.loanToken ?? deployment?.loanToken}
           collateralToken={
@@ -205,7 +185,6 @@ export function TradingMarket({
           collateral={collateral}
           maturity={market?.maturity}
           disabled={disabled}
-          onSelectFork={selected ? () => navigateMarket() : undefined}
         />
       )}
       {pending || market || forkMetrics ? (
@@ -310,7 +289,7 @@ export function TradingMarket({
           <RefreshCw size={16} aria-hidden="true" />
         </button>
       </header>
-      <div className="book-content">
+      <div className="book-content" aria-busy={loadingBook}>
         <div className="book-columns">
           <span>APR</span>
           <span>Size {loan && `(${loan})`}</span>
@@ -319,25 +298,21 @@ export function TradingMarket({
         <PublicBookLevels
           side="ask"
           levels={asks}
-          select={change}
           decimals={decimals}
           loading={loadingBook}
           showEmpty={!!book.data}
         />
         <div className="book-divider">
-          <strong>
-            {loadingBook ? (
-              <span className="market-placeholder" />
-            ) : (
-              rateLabel(spread)
-            )}
-          </strong>
+          {loadingBook ? (
+            <Skeleton className="market-placeholder" aria-hidden="true" />
+          ) : (
+            <strong>{rateLabel(spread)}</strong>
+          )}
           <span>Spread</span>
         </div>
         <PublicBookLevels
           side="bid"
           levels={bids}
-          select={change}
           decimals={decimals}
           loading={loadingBook}
           showEmpty={!!book.data}
@@ -347,27 +322,6 @@ export function TradingMarket({
   ) : (
     forkBook
   );
-  const ticket = publicView ? (
-    <MidnightTicket
-      pair={selected}
-      pending={pending}
-      market={market}
-      tenor={tenor}
-      onTerm={setTenor}
-      draft={draft}
-      change={change}
-      seconds={seconds}
-      loadingBook={loadingBook}
-      bookStatus={bookStatus}
-      top={
-        book.isError
-          ? undefined
-          : (draft.side === "borrow" ? bestBid : bestAsk)?.price
-      }
-    />
-  ) : (
-    forkTicket
-  );
   const accountPanel = publicView ? (
     <MidnightAccount
       pair={selected}
@@ -375,7 +329,6 @@ export function TradingMarket({
       id={marketId}
       book={book.data}
       seconds={seconds}
-      select={change}
     />
   ) : (
     forkFooter
@@ -397,12 +350,12 @@ export function TradingMarket({
             <div className="market-terminal-account">{accountPanel}</div>
           )}
         </div>
-        {ticket && (
+        {forkTicket && (
           <aside
             className="market-terminal-sidebar"
             aria-label="Borrow and lend"
           >
-            {ticket}
+            {forkTicket}
           </aside>
         )}
       </div>

@@ -81,7 +81,7 @@ test("revolving lend cancellation uses cumulative fills and the current budget i
 });
 
 test("an unfilled Blue bid shows zero filled and explains how to withdraw unused funds", () => {
-  const { summary, warning } = quoteCancellationDetails(
+  const { summary, warning, warningDetail } = quoteCancellationDetails(
     {
       ...ask,
       buy: true,
@@ -97,24 +97,25 @@ test("an unfilled Blue bid shows zero filled and explains how to withdraw unused
     label: "Order size",
     value: "1 USDC signed · 0 USDC filled",
   });
-  expect(warning).toContain(
+  expect(warning).toContain("Existing positions follow their original terms.");
+  expect(warningDetail).toContain(
     "Unused funds stay in Morpho Blue until you withdraw them.",
   );
-  expect(warning).toContain(
+  expect(warningDetail).toContain(
     "reuse the available balance for a new Blue-funded quote",
   );
 });
 
 test("cancel and withdraw distinguishes the quote budget from the full Blue withdrawal", () => {
-  const { hero, warning } = quoteCancellationDetails(
+  const { hero, warning, warningDetail } = quoteCancellationDetails(
     { ...ask, buy: true, fundingSource: "blue" },
     deployment,
     "cancel-and-withdraw",
   );
   expect(hero.label).toBe("Lend bid · Remaining");
   expect(warning).toContain("Existing positions follow their original terms.");
-  expect(warning).toContain(
+  expect(warningDetail).toContain(
     "a separate withdrawal of the full Blue deposit to your wallet",
   );
-  expect(warning).toContain("no other open quotes using this deposit");
+  expect(warningDetail).toContain("no other open quotes using this deposit");
 });

@@ -58,7 +58,9 @@ test("the indexed event ABI matches the contract SDK", () => {
   );
   expect(abi).toEqual(
     productAbi.filter(
-      (item) => item.type === "event" && item.name === "Filled",
+      (item) =>
+        item.type === "event" &&
+        (item.name === "Filled" || item.name === "ExactAprFilled"),
     ),
   );
 });
@@ -361,4 +363,50 @@ test("standalone Envio APY matches SDK execution math", () => {
         sdkApy(10n ** 20n, assets, days * 86400),
       );
   }
+});
+
+test("programmatic APR fills update wallets and market totals without fabricating order-book quotes", async () => {
+  const indexer = createTestIndexer();
+  const entry = filled();
+  const exact = {
+    ...entry,
+    event: "ExactAprFilled" as const,
+    logIndex: 1,
+    params: {
+      digest: hash("c"),
+      marketId: nativeMarket,
+      lender: maker,
+      borrower: taker,
+      principal: 100000000n,
+      maturityAmount: 101972603n,
+      maturity: entry.params.maturity,
+    },
+  };
+  await indexer.process({ chains: { 31337: { simulate: [entry, exact] } } });
+  const id = fillId(product, transactionHash, 1);
+  expect(await indexer.ExactAprFill.getOrThrow(id)).toMatchObject({
+    tenor,
+    principal: 100000000n,
+    maturityAmount: 101972603n,
+  });
+  expect(await indexer.Fill.get(id)).toBeUndefined();
+  expect(
+    await indexer.QuoteActivity.get(quoteId(product, exact.params.digest)),
+  ).toBeUndefined();
+  expect(await indexer.Product.getOrThrow(product)).toMatchObject({
+    fillCount: 2n,
+  });
+  expect(
+    await indexer.MaturityMarket.getOrThrow(marketId(product, nativeMarket)),
+  ).toMatchObject({ totalUnits: 102972603n, fillCount: 2n });
+  expect(
+    await indexer.WalletMarket.getOrThrow(
+      walletMarketId(product, nativeMarket, maker),
+    ),
+  ).toMatchObject({ lentAssets: 100990000n, fillCount: 2n });
+  expect(
+    await indexer.WalletMarket.getOrThrow(
+      walletMarketId(product, nativeMarket, taker),
+    ),
+  ).toMatchObject({ borrowedAssets: 100980000n, fillCount: 2n });
 });

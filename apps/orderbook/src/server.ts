@@ -129,6 +129,7 @@ export function createBookServer(
           core: deployment.core,
           product: deployment.product,
           policyHash: deployment.policyHash,
+          supportsExactApr: deployment.supportsExactApr,
           lltv: deployment.market.collateralParams[0].lltv,
           oracle: deployment.market.collateralParams[0].oracle,
           tenors: deployment.tenors,

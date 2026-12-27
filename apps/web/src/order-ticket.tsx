@@ -1,5 +1,5 @@
-import type { ReactNode } from "react";
-import type { Side } from "./market";
+import { type ComponentProps, type ReactNode, useState } from "react";
+import { formatTokenAmount, type Side } from "./market";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { MotionActionTabs } from "@/components/motion-action-tabs";
 import { Field, FieldLabel } from "@/components/ui/field";
@@ -9,6 +9,39 @@ import {
   InputGroupInput,
 } from "@/components/ui/input-group";
 import { Token } from "./token";
+
+export type OrderType = "limit" | "market";
+export function AmountInput({
+  value,
+  onChange,
+  ...props
+}: Omit<ComponentProps<typeof InputGroupInput>, "value" | "onChange"> & {
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const label =
+    !editing && /^\d+(\.\d+)?$/.test(value) ? formatTokenAmount(value) : value;
+  return (
+    <InputGroupInput
+      {...props}
+      inputMode="decimal"
+      autoComplete="off"
+      placeholder="0.00"
+      value={label}
+      title={label !== value ? value : undefined}
+      onFocus={() => setEditing(true)}
+      onBlur={() => setEditing(false)}
+      onChange={(event) => {
+        const next = event.target.value;
+        if (/^\d*(\.\d*)?$/.test(next)) onChange(next);
+        else if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(next))
+          onChange(next.replaceAll(",", ""));
+      }}
+    />
+  );
+}
+
 export function TicketAmount({
   id,
   label,
@@ -50,16 +83,13 @@ export function TicketAmount({
       )}
       {balance}
       <InputGroup className="amount-input" variant="amount">
-        <InputGroupInput
+        <AmountInput
           id={id}
           value={value}
-          placeholder="0.00"
-          inputMode="decimal"
-          autoComplete="off"
           disabled={disabled}
           aria-invalid={invalid}
           aria-describedby={describedBy}
-          onChange={(event) => onChange(event.target.value)}
+          onChange={onChange}
         />
         <InputGroupAddon align="inline-end">
           {symbol ? (
@@ -92,8 +122,8 @@ export function OrderTicket({
 }: {
   side: Side;
   setSide: (side: Side) => void;
-  orderType: "limit" | "market";
-  setOrderType: (type: "limit" | "market") => void;
+  orderType: OrderType;
+  setOrderType: (type: OrderType) => void;
   busy?: string;
   children: ReactNode;
 }) {
@@ -116,7 +146,7 @@ export function OrderTicket({
       </div>
       <div className="ticket-content">
         <div className="ticket-order-switch">
-          <MotionActionTabs
+          <MotionActionTabs<OrderType>
             label="Order type"
             panelId="order-type-panel"
             className="order-type-tabs"

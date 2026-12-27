@@ -13,6 +13,10 @@ contracts:
         field_selection:
           transaction_fields:
             - hash
+      - event: ExactAprFilled
+        field_selection:
+          transaction_fields:
+            - hash
 chains:
   - id: ${ENVIO_CHAIN_ID:-31337}
     start_block: ${ENVIO_PRODUCT_FROM_BLOCK:-0}

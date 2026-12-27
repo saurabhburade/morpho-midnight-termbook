@@ -48,7 +48,7 @@ The domain is `Morpho Midnight Term Product`, version `4`, with the connected ch
 | `buy`                  | bool     | True for lend bid, false for borrow ask                            |
 | `tenor`                | uint32   | Lifetime of each fill in seconds                                   |
 | `start`, `expiry`      | uint64   | Inclusive execution timestamp window                               |
-| `tick`                 | uint16   | Exact signed grid price                                            |
+| `tick`                 | uint16   | Native tick or encoded APR in basis points                         |
 | `maxAssets`            | uint128  | Total maker-side raw loan-token budget                             |
 | `continuousFeeCap`     | uint32   | Maximum accepted native continuous fee per second in WAD precision |
 | `allowedTaker`         | address  | Zero for open, otherwise a specific caller                         |
@@ -82,7 +82,17 @@ Only the maker can call `redeemAndReplenish(quote, marketId, units)`. Midnight p
 
 Debt and credit units use the raw loan-token scale. Settlement uses the deployed TickLib’s integer prices in WAD precision, tenor-dependent native settlement fee, and native side-specific rounding. A bid floors both transfers, using the tick price for the buyer and tick price minus fee for the seller. An ask ceilings both transfers, using tick price plus fee for the buyer and tick price for the seller. Bid caps measure what the maker pays and ask caps measure what the maker receives. The native core pulls the difference into its settlement fee balance. Zero settlement reverts. A budget or funding remainder that cannot produce positive assets at the live fee and grid is shown as dust.
 
-The optional APR input proposes the lowest accessible tick whose price is at least the target price. The CLI displays the signed price and simple annualized indicated APR using 365 days. Its quoted APR excludes fees and settlement rounding. The onchain bound is a minimum net loan-token amount for a bid taker or maximum loan-token cost for an ask taker, evaluated on actual settlement. The current market’s tick spacing and continuous fee apply even if an offer was signed earlier.
+On APR-enabled Base products the CLI signs the requested `--apr` in basis points. Use `--tick` to sign a native grid quote. Elsewhere the CLI’s optional APR input proposes the lowest accessible tick whose price is at least the target price. The CLI displays the signed price and simple annualized indicated APR using 365 days. Its quoted APR excludes fees and settlement rounding. The onchain bound is a minimum net loan-token amount for a bid taker or maximum loan-token cost for an ask taker, evaluated on actual settlement. The current market’s tick spacing and continuous fee apply even if an offer was signed earlier.
+
+For native tick quotes the web limit ticket uses the tick spacing returned by the selected tenor’s Loan Book snapshot. For a lend minimum, it selects the highest valid price at or below the target price. For a borrow maximum, it selects the lowest valid price at or above the target price. The ticket and review show the signed tick’s APR before settlement fees and use that tick’s debt units for maturity and collateral estimates. Publication checks the reviewed tick against live market terms before funding and again before signing.
+
+If a running local Ethereum fork gateway omits tick spacing, the web API reads the product’s market terms for the selected tenor at the same Loan Book snapshot block.
+
+On Base (8453) the SDK reads `supportsExactApr()` for new products and keeps the original tick-only product on native pricing. The order book reports this capability in `/deployments` and the live fee condition as `zeroFees` in `/book`. The wallet independently verifies the deployment and checks the fees before funding and signing. On supported Base products and local Anvil (31337 and 31338), the Limit ticket signs `uint16 aprBps` in place of `uint16 tick` in EIP-712. The existing ABI and stored quote carry `0x8000 + aprBps` in the tick slot. This range lies outside the native grid. Rates range from 0.00% to 327.67% in 0.01 percentage point increments. The APR signature has a distinct type hash and the existing product domain. Both native and APR quotes sort by unit price.
+
+For zero-fee APR fills, the lender’s bid determines the matched rate within the borrower’s maximum. A direct take uses the resting maker’s rate. Each fill owes principal plus `ceil(principal × aprBps × tenorSeconds / (10,000 × 365 days))`. The resolver recovers principal from requested maturity units and rejects noncanonical unit counts. Interest rounds independently on each partial fill. A split order can therefore owe slightly more than a single fill. The product resolves live spacing and uses one or two native takes in the same market and budget group. Both legs must settle atomically with the exact aggregate payment. A fill too small to split into valid payments can revert. The standard `Filled` event records the aggregate, and `AskMatched` links a matched borrower. Blue funding uses the same registered callback for both legs.
+
+On the same chains, the APR-enabled `TermProduct` also supports a programmatic `ExactAprQuote` for wallet-funded, full-fill loans on zero-fee markets. The quote binds principal, APR, tenor, and expiry in the existing product domain. At execution the product derives the maturity units from principal plus rounded-up simple interest, chooses valid native prices that sum to the signed cashflows, and executes the legs in one transaction. Both legs use the same execution timestamp and market. `previewExactQuote` checks the available split via `eth_call` and exact fills emit their own event.
 
 An ask posts `ceil(units × collateralPerUnitWad / 10^18)` raw collateral units per fill, with checked uint128 cap accounting. Each fill rounds independently, so total collateral can be up to one raw unit per additional fill above rounding the aggregate once. The collateral cap measures total posted over the quote’s life, including collateral withdrawn following settlement. An over-allocated amount belongs to the borrower’s native position. Insufficient collateral at the execution oracle price reverts the entire fill.
 
@@ -147,7 +157,13 @@ The deployment fixes the official chain-specific callback factory. The signed ma
 
 The book reads the official callback’s `buyerAssetsBound` at the quote snapshot and applies the remaining maker cap. The callback bound includes accrued Blue interest and limits withdrawals to available liquidity. Open quotes retain separate budgets even when they share one funding position. [Morpho callback documentation](https://docs.morpho.org/developers/midnight/concepts/callbacks/)
 
-Portfolio Positions shows supplies tied to published quotes, including archived quotes, as open-term Morpho Blue positions with a variable APR. `GET /blue-funding-sources?chainId=<id>&wallet=<address>` discovers the funding sources. The browser reads callback shares and accrued market state at one block per Blue market. It counts each callback balance once and adds the supplied assets to Total lent. Filled Midnight positions are labeled Fixed and retain their own maturities.
+Portfolio Positions shows one Morpho Blue supply row per funded callback and Blue market. `GET /blue-funding-sources?chainId=<id>&wallet=<address>` returns each factory, market and salt with its linked `quotes`, including archived bids. Each quote includes its digest, product, trading market ID, collateral symbol and tenor. The browser reads callback shares and accrued market state at one block per Blue market and counts each balance once in Total lent.
+
+For Blue deposits, Maturity counts distinct signed trading market IDs. The tooltip lists the unique tenors per market. Matched credit appears under its Midnight market ID. The deposit row does not fetch individual fill histories.
+
+Only open bids reserve the deposit. On initial load the portfolio starts deployment verification, reservation checks and read-only withdrawal simulations in parallel as soon as funding sources are known. It shows a placeholder in the action cell during the initial check. Once balances and books arrive, only eligible deposits refresh every 20 seconds while the page is visible. Preview requests are scoped by chain, deployment, product, wallet, market, factory and salt. The dialog immediately accepts a successful, valid preview less than 30 seconds old if the callback and shares match the portfolio. Otherwise it waits for a fresh check before enabling confirmation. Confirmation repeats the reservation and simulation checks with the reviewed recipient, callback and share count.
+
+Midnight positions retain their own maturities and show the position's effective fixed APR from the [Morpho positions API](https://docs.morpho.org/api/midnight/positions/list-positions/). Local positions and the indexer fallback derive APR from settled units and the wallet side's actual payment or proceeds when there is a single recorded fill. Missing APR displays as **Unavailable**.
 
 ### Blue quote reservations
 
@@ -259,11 +275,24 @@ USD valuation requests only deduplicated loan/collateral assets present in actua
 positions, using Morpho Read API `/v0/tokens/{chainId}:{address}/price` and token
 metadata. Fork addresses map to their canonical source network. Up to four asset
 requests run concurrently, results cache for one minute, and provider timestamps
-older than 15 minutes are rejected. Missing prices or inconsistent decimals make
-the affected total unavailable; stablecoins are not assumed to equal one dollar.
+older than 15 minutes are rejected. Valuations use `0.00` when pricing data or
+consistent token decimals are missing. Stablecoin values use the same price feed.
 Integer amounts remain exact through decimal scaling before display conversion.
 The positions table rounds collateral amounts for display and shows the exact
 token balance on hover.
+
+For fixed positions, Amount shows principal when the source can attribute it
+to the open balance. Maturity shows the date and current credit or debt. The
+Morpho positions API supplies the average cost basis of the open position. On
+local forks and in the indexer fallback, principal comes from a single settled
+fill when its units match the current balance. A web app connected to an older
+local fork gateway can recover missing position fields from the gateway's fill
+history. When principal is unavailable, Amount labels the displayed balance
+as the amount at maturity.
+
+Total lent combines fixed lending principal with the current Morpho Blue
+supply balances, valued in USD. It displays as unavailable if a required
+principal, supply balance, or price is missing.
 
 USD estimates supplement token balances. Each borrow position's liquidation
 health still uses its own market oracle and LLTV. The overview's cumulative health

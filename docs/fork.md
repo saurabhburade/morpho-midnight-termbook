@@ -2,6 +2,12 @@
 
 The target is Ethereum chain ID 1, Midnight core `0x471686c42792F93528B000beF54bC10E3aa2045f`, block 26598293, hash `0x1c6d024f16dc4d2cdd5a5b70cc39fa5278424d225383435e201eab86019364e3`. The preflight checks the upstream chain ID, exact block hash and timestamp, core runtime code hash, template `toMarket` return value and its computed native ID, and ABI reads for authorization, tick spacing, and fees.
 
+Run `pnpm test:fork:base` with `BASE_ARCHIVE_RPC_URL` for the pinned Base fork at block 68500600. The suite deploys the candidate product on the fork with chain ID 8453. The public Base product remains unchanged. For interactive testing use `FORK_NETWORK=base pnpm dev:fork` with signing chain ID 31338.
+
+On local chain IDs `31337` and `31338`, use the existing **Limit** ticket for APR quotes with Wallet or Blue. Test a 100 USDC 30-day lend at 8.00% against 40 and 60 USDC asks at 8.00% or higher on an otherwise empty zero-fee book. Expect debt amounts of 40.263014 and 60.394521 USDC with 60 and then 0 USDC principal remaining. Each maturity starts at its own fill. The Ethereum fork command includes both `LimitAprForkTest` and `ExactAprProductForkTest` with local signing chain ID 31337.
+
+For programmatic testing, `TermProduct` supports the programmatic `ExactAprQuote` type in its existing signing domain. `previewExactQuote` checks the maturity amount and the available split at a selected snapshot. Contract-level fills use the lender’s loan-token allowance to Midnight and Midnight authorization for `TermProduct` from both parties. If providing collateral in the fill, the borrower approves `TermProduct` for that collateral token.
+
 The committed ABI and selected Solidity files come from Sourcify match **55977368**, which matched the deployed creation and runtime bytecode. The verified compiler was Solidity 0.8.34, via IR, Osaka, 466 optimizer runs. The upstream Git branch can change independently. [Morpho deployment registry](https://docs.morpho.org/developers/contracts/addresses/#morpho-midnight) · [Sourcify verification record](https://sourcify.dev/server/v2/contract/1/0x471686c42792F93528B000beF54bC10E3aa2045f?fields=all)
 
 `pnpm check:fixture` recomputes the native ID and checks the vendored source and ABI SHA-256 hashes. OpenZeppelin v5.6.1 source files are pinned at commit `5fd1781b1454fd1ef8e722282f86f9293cacf256`. `pnpm generate:abi` regenerates the SDK ABIs from the Foundry artifact and verified core fixture. `pnpm build` checks for drift. The reference template preserves USDC and WETH in that order, each oracle, LLTV and liquidation cursor, the recovery close factor threshold and both gates.
@@ -56,11 +62,11 @@ localStorage.setItem("midnight-anvil-account:" + book.chainId, account);
 location.reload();
 ```
 
-Connect **Anvil Test Wallet** if needed after reload, then publish a quote. Run both snippets again with `accounts[1]` to fund and select the second account for the same book. This workflow uses the local fork gateway. Supported tokens need a compatible ERC-20 balance layout.
+Connect **Anvil Test Wallet** if needed after reload, then publish a quote. Run both snippets again with `accounts[1]` to fund and select the second account for the same book. To switch between unlocked accounts during a session, click the wallet address in the header and choose an address under **Switch test account**. This workflow uses the local fork gateway. Supported tokens need a compatible ERC-20 balance layout.
 
 ## CLI and API
 
-Set `PRODUCT_ADDRESS` to the address on your local fork, `PRODUCT_FROM_BLOCK` to its deployment block, and `PRIVATE_KEY` to the local actor for write or sign commands. Start the book with `pnpm book`. If a network lists multiple IDs, add `--trading-market "$BLUE_ID"` to select one. The optional `--blue-market` flag selects a funding source. Native position commands use the actual maturity ID in `--market`. Product collateral always has index zero.
+Set `PRODUCT_ADDRESS` to the address on your local fork, `PRODUCT_FROM_BLOCK` to its deployment block, and `PRIVATE_KEY` to the local actor for write or sign commands. Start the book with `pnpm book`. Keep the fork contract and RPC settings in the root `.env` and copy the [order-book example](../apps/orderbook/.env.example) to `apps/orderbook/.env` for optional backend overrides. If a network lists multiple IDs, add `--trading-market "$BLUE_ID"` to select one. The optional `--blue-market` flag selects a funding source. Native position commands use the actual maturity ID in `--market`. Product collateral always has index zero.
 
 ```sh
 pnpm cli authorize

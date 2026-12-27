@@ -133,6 +133,15 @@ it("values a shared Portfolio Blue balance once using accrued shares at the rate
           factory: params.irm,
           marketId: params.id,
           salt,
+          quotes: [
+            {
+              id: salt,
+              product: params.irm,
+              tradingMarketId: params.id,
+              collateralSymbol: "WETH",
+              tenor: 2592000,
+            },
+          ],
         })),
       }),
     ),
@@ -156,17 +165,27 @@ it("values a shared Portfolio Blue balance once using accrued shares at the rate
     },
   );
   Object.assign(client, { readContract: reads });
+  const warm = vi.fn(() => expect(client.getBlock).not.toHaveBeenCalled());
   const result = await readPortfolioBlueSupply(
     profile.chainId,
     wallet,
     client,
     signal(),
+    warm,
   );
+  expect(warm).toHaveBeenCalledOnce();
   expect(result.unavailable).toBe(false);
   expect(result.positions).toMatchObject([
     {
       marketId: params.id,
       assets: initial.accrueInterest(timestamp).toSupplyAssets(shares),
+      deposits: [
+        {
+          callback,
+          shares,
+          quotes: [{ id: params.id }, { id: `0x${"12".repeat(32)}` }],
+        },
+      ],
       apr: expect.any(Number),
     },
   ]);

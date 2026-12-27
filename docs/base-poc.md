@@ -1,24 +1,44 @@
-# Ethereum and Base POC deployment
+# Ethereum and Base deployment
 
-**A contract address is optional for browsing.** The default [chain configuration](../packages/sdk/chains.json) enables public markets and Morpho wallet positions on Base (8453) and Ethereum (1). Each chain can independently add one verified rolling-tenor TermProduct. Only configured products serve signed quotes and product fill charts. Ordinary hosted builds default to read-only. The local Base launcher explicitly enables wallet actions. The API has no signing key, relayer, faucet or broadcast route.
+**A contract address is optional for browsing.** The default [chain configuration](../packages/sdk/chains.json) enables API reads for public markets and Morpho wallet positions on Base (8453) and Ethereum (1). Each chain can independently add one verified rolling-tenor TermProduct. Only configured products serve signed quotes and product fill charts. Both local and hosted builds enable wallet actions for the verified Base product. Other markets show public data. The API has no signing key, relayer, faucet or broadcast route.
 
 ## Local Base mainnet
 
-The [Base deployment transaction](https://basescan.org/tx/0xc738ac28979032f69c8f85cef7ea8112353106de42790083b49282b705d29b49) created TermProduct `0x818950783F5E8135Eab848a695518763c24e9625` in block **74577535**. Use that address for both the quote server and Envio. The resolver is internal. Ethereum has no product configured.
+The [Base deployment transaction](https://basescan.org/tx/0xec6b337eae9b867bfea0020adb18b2f0b0d55db442e08894741ddab595f59f1a) created TermProduct `0xa5D28dABE32e72E2136E5693719197E41958b5fE` in block **75789337**. Use that address for both the quote server and Envio. The same transaction created the immutable [MarketResolver](https://basescan.org/address/0x9906a88d4F11Bd15Dc49960be4512fE834C38b7A). Send product calls to TermProduct. Ethereum has no product configured.
 
-1. From the project root, use the pinned toolchain and `pnpm install --frozen-lockfile`. Set TURSO_DATABASE_URL and TURSO_AUTH_TOKEN in the private root `.env`. Stop other writers against that database. The local app occupies ports 8080 and 5173.
-2. For local Envio, start Docker Desktop with images `postgres:18.3` and `hasura/graphql-engine:v2.43.0` available. In one terminal run `pnpm indexer:base`. It runs `config.local.yaml` against Base with the SDK's product and creation block. The [isolated Compose project](../apps/indexer/compose.base.yaml) uses Postgres on loopback port 5446 and Hasura on 8086. Preserve the generated private credentials in `.data/envio-base-v4/` alongside the dedicated Docker volume. Envio reports sync progress on port 9896. Wait for readiness. Restart with the same command to resume indexing.
-3. In another terminal run `pnpm dev:base` (also `pnpm dev`). Open [Base](http://127.0.0.1:5173/?chainId=8453). The launcher starts a single loopback API, builds the production browser app and proxies `/api` to it. It inherits no fork RPC gateway, test wallet or shared indexer URL. The API cannot sign or broadcast. The browser offers wallet-confirmed actions on Base. Stop both commands with Ctrl+C before restarting. The dedicated database containers retain their data.
-4. Check [deployments](http://127.0.0.1:5173/api/deployments?chainId=8453) and test both books using the URLs below. The API uses a configured HTTPS BASE_INDEXER_URL in preference to the local index. Without either, it reads Base logs from the deployment block. A failed local history query, wrong chain or start block, or a local index more than 60 blocks behind triggers the RPC history path. Large scans can hit public provider limits. Use a dedicated RPC or hosted index for sustained operation. Empty charts start at zero until the first execution. Wallet discovery uses Morpho, then the product index if available.
+1. From the project root, use the pinned toolchain and `pnpm install --frozen-lockfile`. Copy the [order-book example](../apps/orderbook/.env.example) to `apps/orderbook/.env` and set `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` there. Stop other writers against that database. The local app occupies ports 8080 and 5173.
+2. For local Envio, start Docker Desktop with images `postgres:18.3` and `hasura/graphql-engine:v2.43.0` available. In one terminal run `pnpm indexer:base`. It runs `config.local.yaml` against Base with the SDK's product and creation block. The [isolated Compose project](../apps/indexer/compose.base.yaml) uses Postgres on loopback port 5446 and Hasura on 8086. Keep the generated credentials and Docker volume together. The original scope uses `.data/envio-base-v4/`. New scopes use `.data/envio-base-<lowercase product address>/` with a separate Compose project. Envio reports sync progress on port 9896. Wait for readiness. Restart with the same command to resume indexing.
+3. In another terminal run `pnpm dev:base` (also `pnpm dev`). Open [Base](http://127.0.0.1:5173/?chainId=8453). The launcher starts a loopback quote API and a Next.js development server that proxies `/api` to it. The Base API cannot sign or broadcast. The browser offers wallet-confirmed actions on Base. Stop both commands with Ctrl+C before restarting. The dedicated database containers retain their data.
+4. Check [deployments](http://127.0.0.1:5173/api/deployments?chainId=8453) and test both books using the URLs below. Set the optional HTTPS `BASE_INDEXER_URL` in `apps/orderbook/.env` to use a synced Envio Base deployment in preference to the local index. Without either, it reads Base logs from the deployment block. A failed local history query, wrong chain or start block, or a local index more than 60 blocks behind triggers the RPC history path. Large scans can hit public provider limits. Use a dedicated RPC or hosted index for sustained operation. Empty charts start at zero until the first execution. Wallet discovery uses Morpho, then the product index if available.
+
+Use `pnpm start` to build the web app and serve it with `next start` on the same ports. For backend settings, `pnpm dev:base`, `pnpm start` and `pnpm book` prefer the shell environment, then `apps/orderbook/.env`, then the root `.env` for existing setups. The local Base frontend uses the loopback API. It passes the public Reown ID through to the browser and keeps backend settings in the server process.
+
+### Add Ethereum Anvil to the network picker
+
+With an Ethereum archive RPC configured, start the fork gateway in a separate terminal with `FORK_API_ONLY=1 FORK_API_PORT=8081 pnpm dev:fork`. Start the app with `ETHEREUM_FORK_API_URL=http://127.0.0.1:8081 pnpm start` or use `pnpm dev` for live reloads. You can also use the gateway URL printed by an already running Ethereum fork. The app opens on [Base mainnet](http://127.0.0.1:5173/?chainId=8453) and the network picker switches to [Ethereum Anvil](http://127.0.0.1:5173/?chainId=31337).
+
+The frontend proxy routes quote-book requests by deployment or signing chain ID. Base (`8453`) uses the Base API and its configured indexer. Ethereum Anvil (`31337`) uses the local fork gateway for quotes, fills, history and test-wallet RPC. The two networks use separate wallet sessions.
 
 For a disposable Anvil demo use `pnpm dev:fork` separately. Keep its Postgres and Hasura stack separate. Never run a reset command against an existing non-fork database.
 
+## Exact APR rollout
+
+The original Base product (`BASE_TICK_PRODUCT`) only supports native ticks. The active deployment supports APR limits and programmatic full fills on Base. Both require zero settlement and continuous fees. A change in either fee stops APR execution. Native tick quotes remain supported.
+
+Before switching products, run `pnpm test:fork:base`, `pnpm test:fork` and `pnpm check`. Verify the new product, immutable resolver, core, callback factory, tenors, runtime hash and `supportsExactApr()` on Base. Coordinate the SDK address and creation block, backend overrides, Envio config and frontend address, runtime hash and block pins. Keep `BASE_TICK_PRODUCT` as the original address for legacy reads. Wallet actions stay pinned until the new deployment is verified.
+
+After a direct creation transaction has three confirmations, run `node scripts/activate-base.mjs TX_HASH` from the repository root with the same Foundry build. It checks the creation data, deployed code, dependency addresses, both markets, tenors and fees against two Base endpoints. Add `--apply` to record the verified address, creation block, transaction and runtime hashes in `packages/sdk/chains.json` and synchronize the Base Envio profiles. The script only reads the chain. Override settings take precedence on hosted servers.
+
+Stop the previous local API, indexer and its Compose project before reusing the ports. Preserve volumes. Start `pnpm indexer:base`, wait for sync, then start `pnpm dev:base` and confirm both `/deployments` rows advertise `supportsExactApr`. Check all three tenors in each book.
+
+Preserve access to the old product for cancellations, refunds and remaining funding commitments. Drain or cancel outstanding quotes before reusing their funding. A new product requires fresh authorizations and signatures. Existing positions remain on Midnight. APR limits emit the usual aggregate `Filled` event. The indexer records programmatic `ExactAprFilled` events in `ExactAprFill` and updates wallet and market totals. These events have no signed trading market ID, so quote-book charts only include `Filled` events.
+
 ## Base wallet controls
 
-**Real funds, unaudited contract.** Only the user’s wallet signs and submits. The local launcher builds into ignored `apps/web/.data/base-ui` with `VITE_BASE_TRADING=1`, independently of normal builds. Restart the launcher after edits and refresh the tab. Ethereum is available for browsing and portfolio reads. It has no local trading product. Use the network selector to change views. Switching the wallet to Base is a separate user action.
+**Real funds, unaudited contract.** Only the user’s wallet signs and submits. Base trading appears when the API reports a compatible deployment of the pinned v4 product. The public web app shows Base markets and portfolio data. Switching the wallet to Base is a separate user action.
 
-1. Set the **public** Reown project ID in root `WALLETCONNECT_PROJECT_ID` before starting. Use **Connect wallet** to open Reown AppKit and choose WalletConnect for a QR code or a supported mobile wallet. With no project ID, the app offers an injected browser wallet. The ID is bundled as public metadata. Binance Wallet compatibility depends on the wallet supporting Base and v4 typed messages. The contract checks EOA signatures.
-2. Verify chain 8453, the account, pair, amount, expiry and [product](https://basescan.org/address/0x818950783F5E8135Eab848a695518763c24e9625). Choose a 30, 90 or 180 day rolling tenor. Market takes a signed order when liquidity exists. Limit creates a quote. **Match orders** appears for crossing signed orders. The caller pays gas. There is no automatic live matcher.
+1. For Reown AppKit, copy the [web example](../apps/web/.env.example) to `apps/web/.env.local` and set the public `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID` before starting. The Base launcher checks the shell first, then the web files with `.env.local` ahead of `.env`, then the legacy root `WALLETCONNECT_PROJECT_ID`. Use **Connect wallet** to open Reown AppKit and choose WalletConnect for a QR code or a supported mobile wallet. With no project ID, the app offers an injected browser wallet. The ID is bundled as public metadata. Binance Wallet compatibility depends on the wallet supporting Base and v4 typed messages. The contract checks EOA signatures.
+2. Verify chain 8453, the account, pair, amount, expiry and [product](https://basescan.org/address/0xa5D28dABE32e72E2136E5693719197E41958b5fE). Choose a 30, 90 or 180 day rolling tenor. Market takes a signed order when liquidity exists. Limit creates a quote. **Match orders** appears for crossing signed orders. The caller pays gas. There is no automatic live matcher.
 3. Review every wallet request. The app checks product runtime and SDK deployment pins, simulates each transaction with the selected account, and checks the v4 digest and returned signature. A simulation cannot guarantee settlement. A quote signature permits later fills through expiry. Token approvals include reserved amounts for other quotes sharing the spender. Midnight authorization covers the entire product and persists. Revocation leaves signatures and token allowances intact, so cancel outstanding signatures before reauthorizing.
 4. For lending, Wallet deposits funds into the selected Morpho Blue market before quote signing. Choose the Blue funding source to use an existing deposit. Ordinary redemption never restores principal on a revolving bid. Borrow asks can use wallet collateral or lock it in escrow before signing. Each confirmed setup step survives a later failure. Check receipts before retrying, especially if a request times out or a transaction is replaced.
 5. Use **My quotes** to cancel published quotes, recover unused escrow on cancellation, and withdraw unused Blue funds from closed quotes. The browser saves callback salts and quote terms locally, scoped by chain, product, market and account. Preserve that browser profile and origin if publication fails. Any confirmed collateral lock still holds the funds in escrow. See the [contract escrow refund rules](architecture.md#optional-collateral-escrow). Repayment, collateral changes and redemption use fresh native balances. External positions that do not match every supported risk parameter stay read-only.
@@ -53,8 +73,8 @@ Each RPC list accepts literal public HTTPS URLs and environment references in pr
   ],
   "indexerUrl": { "env": "BASE_INDEXER_URL" },
   "product": {
-    "address": "0x818950783F5E8135Eab848a695518763c24e9625",
-    "fromBlock": 74577535
+    "address": "0xa5D28dABE32e72E2136E5693719197E41958b5fE",
+    "fromBlock": 75789337
   },
   "blueMarketIds": [
     "0x8793cf302b8ffd655ab97bd1c695dbd967807e8367a65cb2f4edaf1380ba1bda",
@@ -74,7 +94,7 @@ Base already has a verified v4 deployment. For a new network deploy one v4 `Term
 
 Edit only the network’s `blueMarketIds` array to change server listings. The frontend list is independent. Use bare 32-byte Blue IDs from that chain. Restart the server or rebuild the bundled image and refresh the browser. An empty list serves no books. Each listed ID resolves onchain into the loan token, collateral, oracle and LLTV. Review oracle quality, asset behavior and the [liquidation policy](architecture.md) before listing. Anyone can still use compatible IDs directly onchain. No per-pair registration or admin transaction is needed.
 
-Delisting removes the book from new publications and product charts. Existing signed quotes remain executable until cancelled, exhausted or expired. Retain the database and product configuration so remaining commitments still reserve funds. Wallet discovery includes delisted markets. Public previews remain separate. The optional Blue funding ID can differ from the signed trading ID if the loan token matches.
+Delisting removes the book from new publications and product charts. Existing signed quotes remain executable until cancelled, exhausted or expired. Retain the database and product configuration so remaining commitments still reserve funds. Wallet discovery includes delisted markets. The optional Blue funding ID can differ from the signed trading ID if the loan token matches.
 
 Use the following settings with the prefix BASE_ or ETHEREUM_. Nonempty product environment settings override the corresponding JSON fields. A null or omitted product address keeps that chain public. To disable a product, clear both its environment override and JSON address. A zero address or an incomplete configured product fails startup. Both products may have the same address or Blue ID across chains.
 
@@ -90,7 +110,7 @@ Set shared TURSO_DATABASE_URL and TURSO_AUTH_TOKEN for any enabled product. Use 
 
 ## 2. Envio Cloud for enabled products
 
-For the currently deployed Base product, set **Indexer Directory** to `./apps/indexer`, leave **Config File** at its default `config.yaml`, and set **Git Release Branch** to `main`. Existing setups using `config.base.cloud.yaml` can keep that filename. The Cloud config follows Base chain `8453` from the v4 creation block `74577535` for `0x818950783F5E8135Eab848a695518763c24e9625`. Use the Development plan if its limits fit your deployment. [Envio Cloud deployment setup](https://docs.envio.dev/docs/HyperIndex/hosted-service-deployment)
+For the currently deployed Base product, set **Indexer Directory** to `./apps/indexer`, leave **Config File** at its default `config.yaml`, and set **Git Release Branch** to `main`. Existing setups using `config.base.cloud.yaml` can keep that filename. The Cloud config follows Base chain `8453` from the v4 creation block `75789337` for `0xa5D28dABE32e72E2136E5693719197E41958b5fE`. Use the Development plan if its limits fit your deployment. [Envio Cloud deployment setup](https://docs.envio.dev/docs/HyperIndex/hosted-service-deployment)
 
 | Config file                               | Envio Cloud settings                                                                                                           |
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
@@ -107,7 +127,7 @@ The [free plan](https://docs.envio.dev/docs/HyperIndex/hosted-service-billing) h
 
 ## 3. Test persistence and deploy the API
 
-From the repository root with the pinned toolchain, run these checks. The smoke script also accepts the two Turso settings in a private root `.env` via `node --env-file=.env scripts/test-turso.mjs`.
+From the repository root with the pinned toolchain, run these checks. To test the local order-book settings instead of the Fly preset, run `node --env-file=apps/orderbook/.env scripts/test-turso.mjs`.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -141,29 +161,23 @@ The database key is chain/product/v4/policyHash/tradingMarketId plus digest. Pay
 1. Copy one object in [apps/web/src/config/markets.ts](../apps/web/src/config/markets.ts). Use a unique `chainId` and Blue `id` combination. Place it in the desired order. The first entry per network is its home page.
 2. Verify the network’s public `blue` contract address. Read `idToMarketParams(id)` there and copy both token addresses, `oracle`, `irm` and the integer `lltvWad` string. An LLTV of 86% is `"860000000000000000"`. Verify ERC-20 symbols and decimals on the same chain. Add an HTTPS `iconUrl` for each asset from Morpho CDN or the Trust Wallet assets repository. Use consistent metadata for repeated tokens. Keep secrets out of this browser bundle.
 3. Run `pnpm exec vitest run apps/web/src/market-catalog.test.ts apps/web/src/morpho-api.test.ts`, `pnpm typecheck` and `pnpm build:web`. Publish the rebuilt frontend for production changes. Check `/<blue-id>?chainId=<chain-id>` and the picker. Removing the object disables that UI link and leaves the wallet portfolio intact.
-4. For quotes, also list the bare ID under the correct network in [chains.json](../packages/sdk/chains.json) and restart or rebuild the API with a verified deployment. An API-only book stays out of the picker. A UI-only entry offers a public preview. Editing display metadata cannot enable trading, cancel orders or modify onchain terms.
+4. For quotes, also list the bare ID under the correct network in [chains.json](../packages/sdk/chains.json) and restart or rebuild the API with a verified deployment. An API-only book stays out of the picker. A UI-only entry shows public market data. Editing display metadata cannot enable trading, cancel orders or modify onchain terms.
 
 Token prices, available Blue liquidity in loan tokens and reference Midnight prices load separately for configured markets. The picker preserves file order and starts with all configured entries visible. The optional Midnight filter shows product books and pairs with active reference markets. Missing images use text initials.
 
 ### Build and check the hosted app
 
-Use the [web environment example](../apps/web/.env.example) for public build values. With a separate Fly backend, set `VITE_BOOK_URL` to the Fly HTTPS origin at build time, without an API path. Leave it unset when the frontend serves `/api` from the same origin, as the local Vite proxy does. To enable Reown AppKit for wallet connections, set the public `VITE_WALLETCONNECT_PROJECT_ID` and allow the frontend origin in Reown. Keep API keys and Turso credentials on the server.
+In Vercel, set **Root Directory** to `apps/web` and **Framework Preset** to **Next.js**. Enable **Include source files outside of the Root Directory** for workspace imports. Clear any old build command and output directory overrides so Vercel uses `pnpm run build` and the Next.js output. The app serves the portfolio and market routes directly.
 
-Vercel uses the configuration in the project's Root Directory. Keep **Include source files outside of the Root Directory** enabled when using `apps/web` because the build imports shared code from the workspace.
+Set `BOOK_URL` in Vercel to the Fly HTTPS origin without an API path. Next.js uses it on the server for same-origin `/api` requests. On Fly, set `WEB_ORIGIN` to the exact Vercel frontend origin to allow browser-originated quote submissions and GraphQL requests. The proxy forwards the browser's origin to Fly. If enabling Reown AppKit, set `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID` in Vercel and allow the frontend origin in Reown. Keep Turso and Envio credentials on Fly. See the [web environment example](../apps/web/.env.example).
 
-| Vercel Root Directory | Configuration                            | Build command    | Output directory |
-| --------------------- | ---------------------------------------- | ---------------- | ---------------- |
-| Repository root       | [`vercel.json`](../vercel.json)          | `pnpm build:web` | `apps/web/dist`  |
-| `apps/web`            | [`vercel.json`](../apps/web/vercel.json) | `pnpm run build` | `dist`           |
-
-For other static hosts, build with the pinned versions and serve `apps/web/dist` with fallback to `index.html` for market and portfolio routes. Set `WEB_ORIGIN` on Fly to the corresponding frontend origin. Preview domains require their own configuration.
+For a self-hosted Node.js frontend, run `pnpm build:web` and start the app with `BOOK_URL` set at runtime.
 
 ```sh
 export API="https://$APP.fly.dev"
-VITE_BOOK_URL="$API" pnpm build:web
-curl -fsS "$API/health"
-curl -fsS "$API/chains"
-curl -fsS "$API/deployments?includeChains=1"
+BOOK_URL="$API" pnpm --filter @midnight/web start
+curl -fsS http://127.0.0.1:3000/api/health
+curl -fsS http://127.0.0.1:3000/api/deployments?includeChains=1
 ```
 
 Health checks process liveness after initialization. Set WALLET to a public address and test either chain. Set TENOR to a supported tenor in seconds from deployments for the product checks. /deployments returns one row per listed book. Set TRADE to the selected tradingMarketId. Multiple configured chains require a matching chainId or deployment selector for positions, book, quote, reservation and history routes. Conflicting selectors return 400. Product routes on public-only chains return 404.
@@ -177,6 +191,6 @@ curl -fsS "$API/book?chainId=$CHAIN&tradingMarketId=$TRADE&tenor=$TENOR"
 curl -fsS "$API/history?chainId=$CHAIN&tradingMarketId=$TRADE&tenor=$TENOR&window=86400&interval=300"
 ```
 
-Switch networks in the header. Check /?chainId=1 and /?chainId=8453, /portfolio?chainId=1 and /<blue-id>?chainId=8453. The selected chain scopes the catalog, portfolio and product. Confirm the read-only ticket, book and chart on the mapped market. UI entries without a compatible book retain public previews. The picker does not call the Blue catalog. Product charts query only TermProduct fills for the selected trading ID and signed tenor across rolling maturities. Window and interval are independent of tenor. The backend uses units and buyer assets for bids or seller assets for asks, returns the last simple APR per side and bucket, and holds it through gaps with the last execution time. The initial line is zero until a fill. There is a 2,000-interval cap and a 10,000-fill scan boundary. Shorten the window on overflow. Omitting interval preserves the raw history API with APYs and publications. Without INDEXER_URL the local fork uses RPC logs.
+Open the network selector in the header and confirm it lists Base. Check `/`, `/portfolio` and `/<blue-id>?chainId=8453`. The public catalog, portfolio and product are scoped to Base. Older home and portfolio links with `?chainId=1` also open Base. Confirm the live order ticket, book and chart on the verified Base market. Markets without a compatible deployment show public data and omit the ticket. The picker does not call the Blue catalog. Product charts query only TermProduct fills for the selected trading ID and signed tenor across rolling maturities. Window and interval are independent of tenor. The backend uses units and buyer assets for bids or seller assets for asks, returns the last simple APR per side and bucket, and holds it through gaps with the last execution time. The initial line is zero until a fill. There is a 2,000-interval cap and a 10,000-fill scan boundary. Shorten the window on overflow. Omitting interval preserves the raw history API with APYs and publications. Without INDEXER_URL the local fork uses RPC logs.
 
 Connect a browser wallet and compare supported markets in My positions and Portfolio with [Morpho Midnight wallet positions](https://docs.morpho.org/api/midnight/positions/list-positions/). The hosted response includes source, scope and positions. It follows cursors, includes matured, unlisted and collateral-only positions, and sorts by creation time descending. If Morpho fails on a product chain, the product-only view uses Envio WalletMarket discovery and first product fill time, then reads current Midnight balances at a pinned block. Native market balances may include other activity. The UI verifies the full native market ID and reads current Midnight balances before allowing compatible actions. Portfolio shows Midnight positions that match a supported market and Morpho Blue balances used to fund quotes. If both providers fail or no product fallback exists, the API returns an error. Fork positions retain RPC discovery and the existing array response.

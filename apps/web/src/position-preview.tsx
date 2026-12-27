@@ -2,7 +2,8 @@ import { ArrowRight } from "lucide-react";
 import { formatUnits } from "viem";
 import type { Holding } from "./account-view";
 import { borrowHealthFactor, getHealthFactorColor } from "./borrow-health";
-import type { Book, Deployment } from "./market";
+import { TokenAmount } from "@/components/detail-tooltip";
+import { type Book, type Deployment, formatHealth } from "./market";
 import { type PositionAction, projectedPosition } from "./position-action";
 
 export function PositionPreview({
@@ -33,17 +34,19 @@ export function PositionPreview({
       ? "No debt"
       : health === null
         ? "Unavailable"
-        : health.toFixed(2);
+        : formatHealth(health);
   const rows = [
     {
       label: "Total collateral",
-      before: `${formatUnits(holding.collateral, deployment.collateralDecimals)} ${deployment.collateralSymbol}`,
-      after: `${formatUnits(next.collateral, deployment.collateralDecimals)} ${deployment.collateralSymbol}`,
+      symbol: deployment.collateralSymbol,
+      before: formatUnits(holding.collateral, deployment.collateralDecimals),
+      after: formatUnits(next.collateral, deployment.collateralDecimals),
     },
     {
       label: "Loan amount",
-      before: `${formatUnits(holding.debt, deployment.loanDecimals)} ${deployment.loanSymbol}`,
-      after: `${formatUnits(next.debt, deployment.loanDecimals)} ${deployment.loanSymbol}`,
+      symbol: deployment.loanSymbol,
+      before: formatUnits(holding.debt, deployment.loanDecimals),
+      after: formatUnits(next.debt, deployment.loanDecimals),
     },
     {
       label: "Health factor",
@@ -53,6 +56,8 @@ export function PositionPreview({
       afterColor: getHealthFactorColor(nextHealth),
     },
   ];
+  const label = (value: string, symbol?: string) =>
+    symbol ? <TokenAmount exact={value} symbol={symbol} /> : value;
   return (
     <section className="position-preview" aria-label="Position preview">
       <div className="position-preview-heading">
@@ -64,13 +69,15 @@ export function PositionPreview({
           <div key={row.label}>
             <dt>{row.label}</dt>
             <dd>
-              <span className={row.beforeColor}>{row.before}</span>
+              <span className={row.beforeColor}>
+                {label(row.before, row.symbol)}
+              </span>
               {(changed && row.before !== row.after) || invalid ? (
                 <>
                   <ArrowRight size={12} aria-hidden="true" />
                   <span className="sr-only">to</span>
                   <strong className={invalid ? undefined : row.afterColor}>
-                    {invalid ? "—" : row.after}
+                    {invalid ? "—" : label(row.after, row.symbol)}
                   </strong>
                 </>
               ) : null}

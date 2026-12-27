@@ -8,15 +8,13 @@ import { InlineNotice } from "@/components/inline-notice";
 import { MotionButton as Button } from "@/components/ui/motion-button";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupInput,
-} from "@/components/ui/input-group";
+import { InputGroup, InputGroupAddon } from "@/components/ui/input-group";
 import { Token } from "./token";
 import {
   type Book,
   amount,
+  formatTokenAmount,
+  formatHealth,
   type Deployment,
   type QuoteDraft,
   type Side,
@@ -25,24 +23,16 @@ import {
   uid,
 } from "./market";
 import { MaturityDetails } from "./maturity-details";
+import { rateLabel } from "./book-depth";
 import {
   MIN_BORROW_HEALTH_FACTOR,
   borrowHealthFactor,
   getHealthFactorColor,
 } from "./borrow-health";
-import { collateralDraft, quoteEstimate } from "./quote-estimate";
-import { TicketAmount } from "./order-ticket";
-
-const balanceFormat = new Intl.NumberFormat("en-US", {
-  maximumFractionDigits: 2,
-});
-
-function formatCollateralBalance(exact: string) {
-  if (!exact.startsWith("0."))
-    return balanceFormat.format(exact as `${number}`);
-  const fraction = exact.slice(2, 8).replace(/0+$/, "");
-  return fraction ? `0.${fraction}` : "<0.000001";
-}
+import { collateralDraft, limitQuoteTerms } from "./quote-estimate";
+import { usesExactApr } from "../../../packages/sdk/src/quote.ts";
+import { TokenAmount } from "@/components/detail-tooltip";
+import { AmountInput, TicketAmount } from "./order-ticket";
 
 export function LimitTicket({
   side,
@@ -79,7 +69,6 @@ export function LimitTicket({
     tenor,
     balance: loanBalance,
     enabled: side === "lend",
-    refreshKey: book?.snapshot.blockNumber,
     newSalt,
     depositWalletToBlue: true,
   });
@@ -95,7 +84,21 @@ export function LimitTicket({
     side === "lend",
     Number(expiry === "custom" ? customExpiry : expiry),
   );
-  const estimate = quoteEstimate(cap, apr, tenor, deployment.loanDecimals);
+  const borrowing = side === "borrow";
+  const exactApr = usesExactApr(
+    deployment.chainId,
+    deployment.supportsExactApr,
+  );
+  const pricingReady = !!book?.tickSpacing && !book.snapshot.stale;
+  const terms = limitQuoteTerms(
+    { cap, apr, buy: !borrowing },
+    tenor,
+    deployment.loanDecimals,
+    book,
+    deployment.chainId,
+    deployment.supportsExactApr,
+  );
+  const estimate = terms?.estimate ?? null;
   const normalizedCap = cap.replaceAll(",", "");
   const [wholeCap, fractionalCap = ""] = normalizedCap.split(".");
   const amountTooSmall =
@@ -104,7 +107,6 @@ export function LimitTicket({
     !/[1-9]/.test(wholeCap + fractionalCap.slice(0, deployment.loanDecimals));
   const supported = deployment.tenors.includes(tenor);
   const [customCollateral, setCustomCollateral] = useState<string>();
-  const borrowing = side === "borrow";
   const borrowFunding = useBorrowFunding(
     deployment,
     account,
@@ -118,7 +120,7 @@ export function LimitTicket({
       ? undefined
       : formatUnits(collateralBalance, deployment.collateralDecimals);
   const suggested = borrowing
-    ? collateralDraft({ cap, apr }, tenor, deployment, book)
+    ? collateralDraft(estimate, deployment, book)
     : null;
   const collateral = customCollateral ?? suggested?.maxCollateral ?? "";
   const health =
@@ -133,7 +135,7 @@ export function LimitTicket({
     !borrowing ||
     (health !== null &&
       health >= MIN_BORROW_HEALTH_FACTOR &&
-      collateralDraft({ cap, apr }, tenor, deployment, book, collateral)
+      collateralDraft(estimate, deployment, book, collateral)
         .collateralPerUnitWad > 0n);
   const collateralFundingWarning =
     side === "borrow" && account
@@ -207,7 +209,9 @@ export function LimitTicket({
         }
       />
       <Field>
-        <FieldLabel htmlFor="limit-apr">Limit APR (%)</FieldLabel>
+        <FieldLabel htmlFor="limit-apr">
+          {borrowing ? "Maximum APR (%)" : "Minimum APR (%)"}
+        </FieldLabel>
         <Input
           id="limit-apr"
           inputMode="decimal"
@@ -223,6 +227,20 @@ export function LimitTicket({
           disabled={!!busy}
           required
         />
+        {supported && !pricingReady && (
+          <InlineNotice>
+            Refresh the Loan Book to load quote pricing.
+          </InlineNotice>
+        )}
+        {pricingReady && /^\d+(\.\d{1,2})?$/.test(apr) && !terms && (
+          <InlineNotice>
+            {exactApr
+              ? book?.zeroFees === false
+                ? "Exact APR requires zero settlement and continuous fees."
+                : "Enter an APR from 0.00% to 327.67%."
+              : "This APR is outside the available price grid."}
+          </InlineNotice>
+        )}
       </Field>
       {borrowing && (
         <Field
@@ -237,27 +255,21 @@ export function LimitTicket({
             {maxCollateral !== undefined && (
               <button
                 type="button"
-                className="-my-1 min-h-7 cursor-pointer text-xs font-medium tabular-nums hover:underline disabled:cursor-default disabled:opacity-50"
+                className="-my-1 min-h-7 cursor-pointer text-label font-medium tabular-nums hover:underline disabled:cursor-default disabled:opacity-50"
                 aria-label={`Use maximum collateral balance of ${maxCollateral} ${deployment.collateralSymbol}`}
                 title={`${maxCollateral} ${deployment.collateralSymbol}`}
                 disabled={!!busy || collateralBalance === 0n}
                 onClick={() => setCustomCollateral(maxCollateral)}
               >
-                Balance: {formatCollateralBalance(maxCollateral)}
+                Balance: {formatTokenAmount(maxCollateral)}
               </button>
             )}
           </div>
           <InputGroup className="amount-input" variant="amount">
-            <InputGroupInput
+            <AmountInput
               id="limit-collateral"
-              inputMode="decimal"
-              autoComplete="off"
               value={collateral}
-              placeholder="0.00"
-              onChange={(event) => {
-                const value = event.target.value;
-                if (/^\d*(\.\d*)?$/.test(value)) setCustomCollateral(value);
-              }}
+              onChange={setCustomCollateral}
               disabled={!!busy}
               aria-invalid={
                 showCollateralFundingWarning || showCollateralHealthError
@@ -289,43 +301,55 @@ export function LimitTicket({
           )}
           {showCollateralHealthError && (
             <InlineNotice id="limit-collateral-health-error" tone="error">
-              {suggested?.maxCollateral
-                ? `Minimum ${suggested.maxCollateral} ${deployment.collateralSymbol} for a health factor of ${MIN_BORROW_HEALTH_FACTOR}. Use up to ${deployment.collateralDecimals} decimal places.`
-                : "Collateral estimate unavailable. Refresh the Loan Book."}
+              {suggested?.maxCollateral ? (
+                <>
+                  Minimum{" "}
+                  <TokenAmount
+                    exact={suggested.maxCollateral}
+                    symbol={deployment.collateralSymbol}
+                  />{" "}
+                  for a health factor of {MIN_BORROW_HEALTH_FACTOR}. Use up to{" "}
+                  {deployment.collateralDecimals} decimal places.
+                </>
+              ) : (
+                "Collateral estimate unavailable. Refresh the Loan Book."
+              )}
             </InlineNotice>
           )}
         </Field>
       )}
-      {tenorControl}
-      {!borrowing && (
-        <div className="ticket-tenor">
-          <span id="ticket-expiry-label">Quote Expiry</span>
-          <div
-            className="ticket-tenor-options"
-            role="radiogroup"
-            aria-labelledby="ticket-expiry-label"
-          >
-            {[
-              { value: "24", label: "24h" },
-              { value: "168", label: "7D" },
-              { value: "custom", label: "Custom" },
-            ].map((option) => (
-              <label key={option.value}>
-                <input
-                  type="radio"
-                  className="sr-only"
-                  name="ticket-expiry"
-                  value={option.value}
-                  checked={expiry === option.value}
-                  disabled={!!busy}
-                  onChange={() => setExpiry(option.value)}
-                />
-                <span>{option.label}</span>
-              </label>
-            ))}
+      <div className="flex flex-col gap-1">
+        {tenorControl}
+        {!borrowing && (
+          <div className="ticket-tenor">
+            <span id="ticket-expiry-label">Quote Expiry</span>
+            <div
+              className="ticket-tenor-options"
+              role="radiogroup"
+              aria-labelledby="ticket-expiry-label"
+            >
+              {[
+                { value: "24", label: "24h" },
+                { value: "168", label: "7D" },
+                { value: "custom", label: "Custom" },
+              ].map((option) => (
+                <label key={option.value}>
+                  <input
+                    type="radio"
+                    className="sr-only"
+                    name="ticket-expiry"
+                    value={option.value}
+                    checked={expiry === option.value}
+                    disabled={!!busy}
+                    onChange={() => setExpiry(option.value)}
+                  />
+                  <span>{option.label}</span>
+                </label>
+              ))}
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
       {!borrowing && expiry === "custom" ? (
         <Field>
           <FieldLabel htmlFor="limit-expiry">Quote Expiry (hours)</FieldLabel>
@@ -358,20 +382,25 @@ export function LimitTicket({
                   className={getHealthFactorColor(health)}
                   htmlFor="limit-collateral limit-cap limit-apr"
                 >
-                  {health?.toFixed(2) ?? "0.00"}
+                  {health === null ? "0.00" : formatHealth(health)}
                 </output>
               </dd>
             </div>
           )}
-          {!borrowing && (
+          {!borrowing && terms ? (
             <LendRateRow
               deployment={deployment}
               marketId={blueMarket}
               payment={estimate?.principal ?? 0n}
               total={estimate?.total ?? 0n}
               tenor={tenor}
-              indicative
+              fixedApr={terms.apr}
             />
+          ) : (
+            <div>
+              <dt>Fixed APR</dt>
+              <dd>{terms ? rateLabel(terms.apr) : "—"}</dd>
+            </div>
           )}
         </dl>
       </div>

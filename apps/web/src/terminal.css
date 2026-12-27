@@ -53,9 +53,6 @@
   padding: 8px clamp(12px, 2vw, 30px);
   border-top: 1px solid var(--border);
 }
-.terminal-footer powered-by-morpho {
-  zoom: 0.75;
-}
 .terminal-topbar {
   position: sticky;
   top: 0;
@@ -115,7 +112,13 @@ button.terminal-brand {
   margin-inline-start: auto;
 }
 .terminal-topbar
-  :is(.wallet-button, .network-picker, .theme-toggle, .faucet-button) {
+  :is(
+    .wallet-button,
+    .network-picker,
+    .theme-toggle,
+    .sound-toggle,
+    .faucet-button
+  ) {
   min-height: 32px;
   height: 32px;
   background: var(--muted);
@@ -125,7 +128,7 @@ button.terminal-brand {
   box-shadow: none;
   font-size: var(--text-label);
 }
-.terminal-topbar .theme-toggle {
+.terminal-topbar :is(.theme-toggle, .sound-toggle) {
   width: 32px;
 }
 .terminal-topbar .network-picker:focus-within {
@@ -157,11 +160,6 @@ button.terminal-brand {
   background: var(--amount-surface);
   color: var(--foreground);
   min-width: 0;
-}
-.midnight-note {
-  margin: 0;
-  color: var(--muted-foreground);
-  font-size: var(--text-caption);
 }
 button.book-level:hover {
   background-color: var(--accent);
@@ -251,17 +249,19 @@ button.book-level:hover {
 .market-metrics dt,
 .terminal-quotes th {
   color: var(--muted-foreground);
-  font-size: var(--text-caption);
   font-weight: var(--weight-medium);
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
+.terminal-quotes th {
+  font-size: var(--text-label);
+}
 .market-metrics dt {
+  font-size: var(--text-caption);
   line-height: 1.15;
 }
-.market-metrics dt,
 .market-metrics dd span {
-  font-size: 0.625rem;
+  font-size: var(--text-caption);
 }
 .market-metrics dd {
   margin: 4px 0 0;
@@ -437,45 +437,10 @@ button.book-level:hover {
   background: var(--accent);
   color: var(--foreground);
 }
-.market-picker-filter {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--text-label);
-  cursor: pointer;
-}
-.market-picker-context {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 14px;
-  border-bottom: 1px solid var(--border);
-}
-.market-picker-context h2 {
-  font-size: var(--text-title);
-  font-weight: var(--weight-semibold);
-}
-.market-picker-network {
-  color: var(--muted-foreground);
-  font-size: var(--text-caption);
-}
-.market-picker-fork {
-  min-height: 40px;
-  margin: -6px 0 -6px auto;
-  padding-inline: 10px;
-  border-radius: var(--radius);
-  color: var(--foreground);
-  font-size: var(--text-label);
-}
-.market-picker-fork:hover {
-  background: var(--muted);
-}
 .market-picker-main {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
   padding: 0 6px 6px;
 }
 .market-picker-columns,
@@ -600,7 +565,7 @@ button.book-level:hover {
     --market-picker-search-height: 44px;
   }
   .market-picker-field input {
-    font-size: 1rem;
+    font-size: var(--text-large);
   }
 }
 @media (max-width: 700px) {
@@ -650,11 +615,6 @@ button.book-level:hover {
     transition: none;
   }
 }
-.terminal-section-heading h2 {
-  font-size: 1rem;
-  font-weight: var(--weight-semibold);
-}
-
 .terminal-book {
   --book-border: color-mix(in oklab, var(--border) 55%, transparent);
   --book-borrow: var(--liquidity-borrow);
@@ -752,7 +712,6 @@ button.book-level:hover {
   inset: auto 10px 2px;
   inset-inline-start: 16px;
   margin: 0;
-  font-size: 0.625rem;
   line-height: 1;
 }
 .terminal-section-heading > button {
@@ -764,7 +723,6 @@ button.book-level:hover {
   margin: 0;
   padding: 0 12px;
   border: 0;
-  scrollbar-width: thin;
 }
 .level-ask {
   align-content: safe end;
@@ -791,7 +749,7 @@ button.book-level:hover {
   min-height: 34px;
   border-bottom: 1px solid var(--border);
   color: var(--muted-foreground);
-  font-size: 0.625rem;
+  font-size: var(--text-label);
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
@@ -812,7 +770,7 @@ button.book-level:hover {
     transparent var(--depth)
   );
   color: var(--muted-foreground);
-  font-size: var(--text-label);
+  font-size: var(--text-body);
   font-variant-numeric: tabular-nums;
 }
 .book-level > *,
@@ -828,7 +786,7 @@ button.book-level:hover {
     padding-inline: 4px;
   }
   .book-level {
-    font-size: 0.6875rem;
+    font-size: var(--text-label);
   }
 }
 .book-level strong {
@@ -869,7 +827,7 @@ button.book-level:hover {
 }
 .book-divider strong {
   color: var(--foreground);
-  font-size: var(--text-label);
+  font-size: var(--text-body);
 }
 .book-divider > span {
   color: var(--muted-foreground);
@@ -896,7 +854,7 @@ button.book-level:hover {
   --ticket-input-font-size: var(--text-body);
   border: 0;
   border-radius: 0;
-  padding: 16px 15px;
+  padding: 10px 15px 16px;
   box-shadow: none;
   background: transparent;
 }
@@ -917,9 +875,9 @@ button.book-level:hover {
 }
 .terminal-ticket .ticket .ticket-summary {
   margin-top: 12px;
-  font-size: var(--text-label);
 }
-.terminal-ticket .borrow-ticket .ticket-summary {
+.terminal-ticket .borrow-ticket .ticket-summary,
+.terminal-ticket .limit-quote-details .ticket-summary {
   margin-top: 0;
   font-variant-numeric: tabular-nums;
 }
@@ -978,7 +936,7 @@ button.book-level:hover {
   width: 100%;
   min-width: 570px;
   border-collapse: collapse;
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
 }
 .terminal-quotes .market-quotes-table {
   min-width: 720px;
@@ -1027,7 +985,7 @@ button.book-level:hover {
   margin-bottom: 12px;
 }
 .terminal-account-panel .positions-heading h1 {
-  font-size: 1rem;
+  font-size: var(--text-large);
   line-height: 1.4;
   letter-spacing: -0.025em;
 }
@@ -1037,9 +995,6 @@ button.book-level:hover {
 }
 .terminal-account-panel .holdings-header {
   padding: 12px 16px;
-}
-.terminal-account-panel .holdings-header h2 {
-  font-size: var(--text-title);
 }
 .terminal-account-panel .holdings-header p {
   font-size: var(--text-label);
@@ -1236,7 +1191,6 @@ button.book-level:hover {
 .terminal-ticket .ticket-cta,
 .dialog-footer button {
   min-height: var(--action-height);
-  font-size: var(--text-label);
   font-weight: var(--weight-semibold);
 }
 .ticket-funds strong,
@@ -1318,14 +1272,10 @@ button.book-level:hover {
   gap: 0;
   overflow-x: hidden;
   overflow-y: auto;
-  scrollbar-width: none;
   padding: 0;
   border: 1px solid var(--border);
   border-radius: 24px;
   background: var(--popover);
-}
-.modal-layout::-webkit-scrollbar {
-  display: none;
 }
 .modal-header {
   position: relative;
@@ -1334,7 +1284,6 @@ button.book-level:hover {
   border-bottom: 1px solid var(--border);
 }
 .modal-header h2 {
-  font-size: var(--text-title);
   line-height: 1.4;
   font-weight: var(--weight-semibold);
 }
@@ -1361,7 +1310,7 @@ button.book-level:hover {
 .modal-footer button {
   width: 100%;
   min-height: var(--action-height);
-  font-size: var(--text-body);
+  font-size: var(--text-title);
   font-weight: var(--weight-medium);
 }
 .modal-footer button:only-child {
@@ -1374,7 +1323,6 @@ button.book-level:hover {
   margin: 0;
   padding: 0;
   border: 0;
-  font-size: var(--text-label);
 }
 .lend-source-review [data-slot="field-label"] {
   font-size: var(--text-label);
@@ -1396,6 +1344,7 @@ button.book-level:hover {
   flex: 0 1 auto;
   overflow-y: auto;
 }
+.blue-withdrawal-dialog .ticket-summary dd,
 .cancel-quote-dialog .ticket-summary dd {
   white-space: normal;
 }
@@ -1453,6 +1402,13 @@ button.book-level:hover {
   grid-area: 1 / 1;
   min-width: 0;
   max-width: 100%;
+}
+.morphing-text-resize {
+  display: block;
+  overflow: clip;
+}
+.morphing-text-resize > .morphing-text {
+  display: grid;
 }
 @keyframes shimmering-text-sweep {
   0% {
@@ -1624,11 +1580,17 @@ button.book-level:hover {
 }
 @media (max-width: 560px) {
   .terminal-topbar
-    :is(.wallet-button, .network-picker, .theme-toggle, .faucet-button) {
+    :is(
+      .wallet-button,
+      .network-picker,
+      .theme-toggle,
+      .sound-toggle,
+      .faucet-button
+    ) {
     min-height: 40px;
     height: 40px;
   }
-  .terminal-topbar .theme-toggle {
+  .terminal-topbar :is(.theme-toggle, .sound-toggle) {
     width: 40px;
   }
   .network-menu-item {
@@ -1674,7 +1636,7 @@ button.book-level:hover {
   height: 36px;
 }
 .review-amount strong {
-  font-size: clamp(22px, 5vw, 30px);
+  font-size: clamp(var(--text-display-sm), 5vw, var(--text-display));
   font-weight: var(--weight-semibold);
   line-height: 1.15;
   letter-spacing: -0.04em;
@@ -1721,6 +1683,7 @@ button.book-level:hover {
 .transaction-step-meta code {
   margin: 0;
   font-size: inherit;
+  font-weight: var(--weight-semibold);
 }
 .transaction-step-meta .transaction-hash-link {
   color: inherit;
@@ -1800,7 +1763,7 @@ button.book-level:hover {
   color: var(--primary);
 }
 .ticket-order-switch {
-  padding: 12px 15px 0;
+  padding: 6px 15px 0;
 }
 .order-type-tabs {
   width: fit-content;
@@ -1872,9 +1835,6 @@ button.book-level:hover {
 .ticket-tenor-options input:disabled + span {
   opacity: 0.5;
 }
-.limit-quote-details .ticket-summary {
-  font-variant-numeric: tabular-nums;
-}
 .terminal-ticket .ticket .amount-input:focus-within,
 .limit-ticket [data-slot="input"]:focus {
   border-color: transparent;
@@ -1890,7 +1850,7 @@ button.book-level:hover {
   }
   .terminal-ticket .ticket {
     --ticket-input-height: 44px;
-    --ticket-input-font-size: 16px;
+    --ticket-input-font-size: var(--text-large);
   }
 }
 
@@ -1919,6 +1879,9 @@ button.book-level:hover {
 .terminal .ticket-ltv-heading .market-placeholder,
 .terminal .book-divider .market-placeholder {
   width: 60px;
+}
+.terminal .book-divider .market-placeholder {
+  background: color-mix(in oklab, var(--foreground) 12%, var(--muted));
 }
 .terminal .book-level .market-placeholder:not(:first-child) {
   justify-self: end;
@@ -1998,7 +1961,7 @@ button.book-level:hover {
   outline: none;
   box-shadow: none;
   background: transparent;
-  font-size: 1rem;
+  font-size: var(--text-large);
   font-variant-numeric: tabular-nums;
 }
 .position-manage-panel .amount-input [data-slot="input-group-addon"] {
@@ -2051,7 +2014,6 @@ button.book-level:hover {
   margin-bottom: 12px;
 }
 .position-preview-heading h3 {
-  font-size: var(--text-label);
   font-weight: var(--weight-medium);
 }
 .position-preview-heading > span {
@@ -2125,12 +2087,12 @@ button.book-level:hover {
   margin-bottom: 22px;
 }
 .portfolio-heading h1 {
-  font-size: 16px;
+  font-size: var(--text-large);
   font-weight: 600;
 }
 .portfolio-heading p {
   margin-top: 6px;
-  font-size: 12px;
+  font-size: var(--text-label);
   color: var(--muted-foreground);
 }
 .portfolio-overview {
@@ -2150,13 +2112,12 @@ button.book-level:hover {
   background: var(--card);
 }
 .portfolio-stat h2 {
-  font-size: 13px;
   font-weight: 500;
 }
 .portfolio-stat > strong {
   display: block;
   margin-top: 24px;
-  font-size: clamp(30px, 3.4vw, 48px);
+  font-size: clamp(var(--text-display), 3.4vw, var(--text-display-lg));
   font-weight: 600;
   line-height: 1.2;
   letter-spacing: -1.5px;
@@ -2164,7 +2125,7 @@ button.book-level:hover {
 .portfolio-stat p {
   position: relative;
   z-index: 1;
-  font-size: 12px;
+  font-size: var(--text-label);
   margin-top: 12px;
   color: var(--muted-foreground);
 }
@@ -2177,24 +2138,24 @@ button.book-level:hover {
 .portfolio-balances span {
   display: block;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--text-label);
   margin-bottom: 4px;
 }
 .portfolio-balances strong {
-  font-size: clamp(24px, 2.5vw, 34px);
+  font-size: clamp(var(--text-display-sm), 2.5vw, var(--text-display));
   line-height: 1.25;
   letter-spacing: -1px;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
 .portfolio-balances small {
-  font-size: 13px;
+  font-size: var(--text-body);
   letter-spacing: 0;
   font-weight: 500;
 }
 .portfolio-secondary strong {
   color: var(--muted-foreground);
-  font-size: 25px;
+  font-size: var(--text-subheading);
 }
 .portfolio-watermark {
   position: absolute;
@@ -2244,16 +2205,13 @@ button.book-level:hover {
 .portfolio-details .holdings-header {
   padding: 18px 24px;
 }
-.portfolio-details .holdings-header h2 {
-  font-size: 14px;
-}
 .portfolio-details .holdings-header p {
-  font-size: 12px;
+  font-size: var(--text-label);
 }
 .portfolio-quotes-caption {
   padding: 18px 24px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--text-label);
 }
 .portfolio-details .terminal-quotes {
   overflow-x: auto;
@@ -2278,14 +2236,8 @@ button.book-level:hover {
     min-height: 180px;
     border-radius: 20px;
   }
-  .portfolio-stat > strong {
-    font-size: 32px;
-  }
-  .portfolio-balances strong {
-    font-size: 23px;
-  }
   .portfolio-balances small {
-    font-size: 11px;
+    font-size: var(--text-caption);
   }
   .portfolio-table-heading {
     padding: 12px 12px 0;
@@ -2385,16 +2337,17 @@ button.book-level:hover {
 }
 .portfolio-summary dt,
 .portfolio-summary p {
-  font-size: var(--text-caption);
+  font-size: var(--text-label);
   color: var(--muted-foreground);
 }
 .portfolio-summary dd {
   min-block-size: 1lh;
   margin: 8px 0;
-  font-size: 24px;
+  font-size: clamp(var(--text-display-sm), 2.4vw, var(--text-display));
   font-weight: 600;
   letter-spacing: -0.04em;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 .portfolio-summary p {
   margin: 0;
@@ -2476,11 +2429,12 @@ button.book-level:hover {
 .portfolio-asset-filters [data-slot="select-trigger"]:focus-visible {
   outline: none;
 }
-/* Base UI retains the closing surface until these transitions finish. */
+/* Base UI disables transitions inline on mount and waits for them on close. */
 .dropdown-motion-surface {
   transform-origin: var(--transform-origin);
   transition-property: opacity, scale, translate;
   transition-duration: 180ms;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
 }
 .dropdown-motion-surface[data-starting-style],
 .dropdown-motion-surface[data-ending-style] {
@@ -2657,7 +2611,6 @@ button.book-level:hover {
     var(--market-card-gap)
   );
   overflow-y: auto;
-  scrollbar-gutter: stable;
 }
 .market-terminal-account {
   overflow: clip;
@@ -2677,7 +2630,6 @@ button.book-level:hover {
     position: static;
     max-height: none;
     overflow: visible;
-    scrollbar-gutter: auto;
   }
   .market-terminal-account {
     order: 3;
@@ -2720,11 +2672,19 @@ button.book-level:hover {
   .book-levels {
     max-height: 216px;
   }
+  .book-level-skeleton:nth-child(n + 4) {
+    display: none;
+  }
 }
 
 .portfolio-table {
   min-width: 720px;
-  font-size: var(--text-label);
+}
+.portfolio-positions-table {
+  table-layout: fixed;
+}
+.portfolio-positions-table[data-show-rate] {
+  min-width: 880px;
 }
 .portfolio-quotes-table {
   min-width: 960px;
@@ -2733,12 +2693,15 @@ button.book-level:hover {
   height: 44px;
   padding-inline: 12px;
   color: var(--muted-foreground);
-  font-size: var(--text-caption);
   font-weight: var(--weight-medium);
 }
 .portfolio-table [data-slot="table-cell"] {
   padding: 16px 12px;
   font-variant-numeric: tabular-nums;
+}
+.portfolio-positions-table [data-slot="table-cell"] {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .portfolio-table [data-slot="table-head"]:first-child,
 .portfolio-table [data-slot="table-cell"]:first-child {
@@ -2771,6 +2734,32 @@ button.book-level:hover {
   color: var(--muted-foreground);
   text-align: center;
 }
+.portfolio-positions-table
+  [data-slot="table-cell"]:not(.portfolio-table-empty) {
+  /* Two text lines, their gap, and the cell padding and border. */
+  height: calc(2lh + 37px);
+}
+.portfolio-positions-table [data-slot="table-head"]:nth-child(2) {
+  width: 13%;
+}
+/* Count from the right so these widths also apply without the Rate column. */
+.portfolio-positions-table [data-slot="table-head"]:nth-last-child(4) {
+  width: 14%;
+}
+.portfolio-positions-table [data-slot="table-head"]:nth-last-child(3) {
+  width: 12%;
+}
+.portfolio-positions-table [data-slot="table-head"]:nth-last-child(2) {
+  width: 13%;
+}
+.portfolio-positions-table [data-slot="table-head"]:last-child {
+  width: 14%;
+}
+.portfolio-positions-table[data-show-rate]
+  [data-slot="table-head"]:nth-child(3),
+.portfolio-positions-table[data-show-rate] [data-slot="table-head"]:last-child {
+  width: 11%;
+}
 
 .portfolio-details .portfolio-table-card[data-slot="card"] {
   border-radius: var(--radius);
@@ -2795,7 +2784,7 @@ button.book-level:hover {
   min-width: 0;
 }
 .portfolio-heading .portfolio-address {
-  font-size: clamp(18px, 2.2vw, 28px);
+  font-size: clamp(var(--text-subheading), 2.2vw, var(--text-display-sm));
   line-height: 1.4;
   font-weight: 600;
   letter-spacing: -0.025em;
