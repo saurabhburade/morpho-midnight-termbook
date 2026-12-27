@@ -48,10 +48,56 @@
 .terminal-footer {
   display: flex;
   flex-shrink: 0;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
   margin-top: auto;
-  padding: 8px clamp(12px, 2vw, 30px);
+  padding: 8px var(--page-gutter);
   border-top: 1px solid var(--border);
+}
+.footer-links,
+.footer-links a {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.footer-links {
+  gap: 16px;
+  color: var(--muted-foreground);
+  font-size: var(--text-label);
+}
+.footer-links a {
+  min-width: 28px;
+  min-height: 36px;
+}
+.about-page {
+  width: min(40rem, 100% - 2 * var(--page-gutter));
+  margin: clamp(36px, 6vw, 80px) auto;
+  font-size: var(--text-title);
+  line-height: 2;
+}
+.about-page > :not(:last-child) {
+  margin-bottom: 32px;
+}
+.about-page h2 {
+  font-size: var(--text-large);
+  margin-bottom: 8px;
+}
+.about-page p + p {
+  margin-top: 10px;
+}
+.about-page a {
+  color: var(--muted-foreground);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.footer-links a:hover {
+  color: var(--foreground);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.about-page a:hover {
+  color: var(--foreground);
 }
 .terminal-topbar {
   position: sticky;

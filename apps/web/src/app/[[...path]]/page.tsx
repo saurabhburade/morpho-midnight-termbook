@@ -12,6 +12,7 @@ export default async function Page({
   if (
     route !== "/" &&
     route !== "/portfolio" &&
+    route !== "/about" &&
     !/^\/(?:market\/)?0x[\da-f]{64}$/i.test(route)
   )
     notFound();

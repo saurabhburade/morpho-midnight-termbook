@@ -51,6 +51,8 @@ The demo fills both sides of the book, shows a shared bid budget across maturiti
 
 ## Web app
 
+Open **About** at `/about` for a rolling loan example, order terms, repayment and liquidation risks, and terms of use. The footer links to the project on GitHub and the author on X.
+
 Clicks play a short sound synthesized in the browser. Use the speaker icon next to the theme switch to mute or unmute it. The browser remembers your setting.
 
 The web app shares its [typography tokens](apps/web/src/style.css) between CSS and Tailwind utilities. Use `text-caption` for market metric labels, market picker headers, chart ticks, and compact metadata, `text-label` for form labels and other column headers, `text-body` for body copy and table values, and `text-title` for panel titles and primary buttons. Display text scales within token sizes, and order ticket amount inputs use 16px at widths of 560px or less.

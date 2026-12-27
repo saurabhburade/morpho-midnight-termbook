@@ -7,6 +7,7 @@ import { ClickSoundProvider, ClickSoundToggle } from "@/components/click-sound";
 import { HexTooltip, TokenAmount } from "@/components/detail-tooltip";
 import { InlineNotice } from "@/components/inline-notice";
 import { MorphoBadge } from "@/components/morpho-badge";
+import { About } from "./about";
 import { MarketPositionsTable } from "./account-tables";
 import {
   QueryClient,
@@ -14,7 +15,7 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import { WagmiProvider, useAccount, useSwitchChain } from "wagmi";
-import { Orbit, X } from "lucide-react";
+import { ArrowUpRight, Orbit, X } from "lucide-react";
 import { MotionConfig } from "motion/react";
 import { usePathname, useSearchParams } from "next/navigation";
 import {
@@ -123,14 +124,17 @@ import {
 } from "./wallet-config";
 import { useOpenWallet, WalletButton, WalletDialogs } from "./wallet-modal";
 
-type Screen = "markets" | "portfolio";
+type Screen = "markets" | "portfolio" | "about";
 function useScreen(): Screen {
-  return usePathname() === "/portfolio" ? "portfolio" : "markets";
+  const path = usePathname();
+  if (path === "/about") return "about";
+  return path === "/portfolio" ? "portfolio" : "markets";
 }
 function setScreen(screen: Screen) {
-  const path = screen === "portfolio" ? "/portfolio" : "/";
+  const path = screen === "markets" ? "/" : `/${screen}`;
   if (location.pathname !== path) {
     history.pushState(null, "", path + location.search);
+    window.scrollTo(0, 0);
   }
 }
 type Review =
@@ -185,6 +189,7 @@ const positionActions = {
 const pages = [
   { key: "markets", label: "Markets" },
   { key: "portfolio", label: "Portfolio" },
+  { key: "about", label: "About" },
 ] as const;
 const unix = () => Math.floor(Date.now() / 1000);
 const message = (error: unknown) =>
@@ -231,13 +236,11 @@ function MidnightBrand() {
 
 function TerminalHeader({
   screen = "markets",
-  onNavigate,
   theme,
   toggleTheme,
   children,
 }: {
   screen?: Screen;
-  onNavigate?: (screen: Screen) => void;
   theme: ColorMode;
   toggleTheme: () => void;
   children: ReactNode;
@@ -265,8 +268,7 @@ function TerminalHeader({
       <button
         className="terminal-brand"
         type="button"
-        disabled={!onNavigate}
-        onClick={() => onNavigate?.("markets")}
+        onClick={() => setScreen("markets")}
         aria-label="Midnight home"
       >
         <MidnightBrand />
@@ -278,8 +280,7 @@ function TerminalHeader({
             key={key}
             aria-current={screen === key ? "page" : undefined}
             aria-label={label}
-            disabled={!onNavigate}
-            onClick={() => onNavigate?.(key)}
+            onClick={() => setScreen(key)}
           >
             <span>{label}</span>
           </button>
@@ -401,6 +402,20 @@ function RoutedMarket({ route }: { route: NonNullable<MarketRoute> }) {
 }
 
 function App(props: { theme: ColorMode; toggleTheme: () => void }) {
+  if (useScreen() === "about") {
+    return (
+      <>
+        <TerminalHeader {...props} screen="about">
+          <WalletButton />
+        </TerminalHeader>
+        <About />
+      </>
+    );
+  }
+  return <TradingApp {...props} />;
+}
+
+function TradingApp(props: { theme: ColorMode; toggleTheme: () => void }) {
   const registry = useQuery({
     queryKey: ["deployment-registry"],
     queryFn: async ({ signal }) => {
@@ -498,7 +513,7 @@ function App(props: { theme: ColorMode; toggleTheme: () => void }) {
   if (localRoute && resolved.isPending)
     return (
       <div className="terminal-shell">
-        <TerminalHeader {...props} onNavigate={() => navigateMarket()}>
+        <TerminalHeader {...props}>
           <span className="network-picker">
             Anvil · {networkName(publicNetwork)}
           </span>
@@ -540,7 +555,7 @@ function App(props: { theme: ColorMode; toggleTheme: () => void }) {
     return (
       <div className="terminal-shell">
         {pendingChain.chainId === 8453 && <BaseTradingNotice loading />}
-        <TerminalHeader {...props} screen={screen} onNavigate={setScreen}>
+        <TerminalHeader {...props} screen={screen}>
           <NetworkSelector
             profiles={[pendingChain]}
             deployment={pendingChain}
@@ -628,7 +643,7 @@ function App(props: { theme: ColorMode; toggleTheme: () => void }) {
     );
   return (
     <div className="terminal-shell">
-      <TerminalHeader {...props} screen={screen} onNavigate={setScreen}>
+      <TerminalHeader {...props} screen={screen}>
         {selector()}
         <WalletButton />
       </TerminalHeader>
@@ -1776,20 +1791,7 @@ function TerminalApp({
   return (
     <div className="terminal-shell">
       {isLive && canTrade(deployment) && <BaseTradingNotice />}
-      <TerminalHeader
-        screen={screen}
-        onNavigate={(next) => {
-          if (
-            route &&
-            (!executableRoute ||
-              (next === "markets" && currentScreen === "markets"))
-          )
-            navigateMarket();
-          setScreen(next);
-        }}
-        theme={theme}
-        toggleTheme={toggleTheme}
-      >
+      <TerminalHeader screen={screen} theme={theme} toggleTheme={toggleTheme}>
         {chainSelector?.(!!pending || quoteOpen || reviewOpen) ?? (
           <NetworkSelector
             deployment={deployment}
@@ -2230,6 +2232,35 @@ export default function TerminalProviders() {
                   }
                 />
                 <footer className="terminal-footer">
+                  <div className="footer-links">
+                    <a
+                      href="https://x.com/saurabh_evm"
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label="Built by saurabh_evm on X"
+                    >
+                      <span className="hidden min-[400px]:inline">
+                        <span className="hidden sm:inline">Built by </span>
+                        saurabh_evm
+                      </span>
+                      <svg
+                        aria-hidden="true"
+                        viewBox="0 0 24 24"
+                        width="12"
+                        height="12"
+                        fill="currentColor"
+                      >
+                        <path d="M18.9 2H22l-7.6 8.7L23.3 22h-7l-5.5-7.2L4.5 22H1.4l8-9.2L.9 2h7.2l5 6.6zm-1.1 18h1.9L7.1 3.9h-2z" />
+                      </svg>
+                    </a>
+                    <a
+                      href="https://github.com/saurabhburade/morpho-midnight-termbook"
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      GitHub <ArrowUpRight aria-hidden="true" size={14} />
+                    </a>
+                  </div>
                   <MorphoBadge theme={theme} />
                 </footer>
               </div>

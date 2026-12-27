@@ -99,6 +99,8 @@ it("normalizes Blue URLs and distinguishes invalid links from the home page", ()
   expect(marketRoute("/market/123")).toBeNull();
   expect(marketRoute(`/market/${id}/other`)).toBeNull();
   expect(marketRoute("/")).toBeUndefined();
+  expect(marketRoute("/about")).toBeUndefined();
+  expect(resolveMarket("/about")).toBeUndefined();
 });
 
 it("opens picker selections at their normalized market ID without duplicate history entries", () => {

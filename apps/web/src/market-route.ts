@@ -10,7 +10,8 @@ import {
 import { PRICE_CACHE_MS } from "./portfolio-prices";
 
 export function marketRoute(path: string) {
-  if (path === "/" || path === "/portfolio") return undefined;
+  if (path === "/" || path === "/portfolio" || path === "/about")
+    return undefined;
   return (
     /^\/(?:market\/)?(0x[\da-f]{64})\/?$/i.exec(path)?.[1].toLowerCase() ?? null
   );
